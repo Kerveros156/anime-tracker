@@ -1,0 +1,360 @@
+"""FastAPI application for the local-first Anime Tracker."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from datetime import datetime
+from typing import Any
+
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from . import __version__, anilist, chat, config, entries, ollama_client, recommendations
+from .db import db_path, db_session, init_db, read_session, utc_now_iso
+from .errors import AppError, NotFoundError, OllamaError, ValidationError
+from .schemas import (
+    ChatRequest,
+    EntryCreate,
+    EntryUpdate,
+    RecommendationRequest,
+    SettingsUpdate,
+    SwitchModelRequest,
+    UnloadRequest,
+)
+from .settings import read_settings, write_settings
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger("anime_tracker")
+
+STREAM_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "X-Accel-Buffering": "no",
+    "Connection": "keep-alive",
+}
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    # Repair any gaps/duplicates left by a crash so the ranking is always 1..N.
+    try:
+        with db_session() as conn:
+            entries.normalize_ranks(conn)
+    except Exception:  # pragma: no cover
+        logger.exception("Could not normalize ranks at startup")
+    logger.info("Anime Tracker API ready · SQLite: %s", db_path())
+    yield
+
+
+app = FastAPI(
+    title="Anime Tracker API",
+    version=__version__,
+    description="Local-first anime & manga tracker with local Ollama tool calling and AniList data.",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------------------------------------------------------------------
+# Error handling
+# ---------------------------------------------------------------------------
+
+
+@app.exception_handler(AppError)
+async def app_error_handler(_request: Request, exc: AppError):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail(), "error": exc.message, "code": exc.code},
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    message = "Invalid request."
+    if errors:
+        first = errors[0]
+        location = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+        raw_message = str(first.get("msg", "Invalid value"))
+        if raw_message.startswith("Value error, "):
+            raw_message = raw_message[len("Value error, ") :]
+        message = f"{location}: {raw_message}" if location else raw_message
+    return JSONResponse(
+        status_code=422,
+        content={"detail": {"code": "validation_error", "message": message, "error": message}},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Health / settings / stats / export
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/health")
+async def health() -> dict[str, Any]:
+    return {
+        "status": "ok",
+        "app": config.APP_NAME,
+        "version": __version__,
+        "time": utc_now_iso(),
+        "database": db_path().name,
+        "ollama_url": config.OLLAMA_URL,
+    }
+
+
+@app.get("/api/stats")
+async def stats() -> dict[str, Any]:
+    all_entries = entries.list_entries()
+    active = [entry for entry in all_entries if entries.is_active_entry(entry)]
+    return {
+        "entries": len(all_entries),
+        "active": len(active),
+        "anime": sum(1 for entry in all_entries if entry["media_type"] == "ANIME"),
+        "manga": sum(1 for entry in all_entries if entry["media_type"] == "MANGA"),
+        "ranked": sum(1 for entry in all_entries if entry["rank_position"] is not None),
+    }
+
+
+@app.get("/api/settings")
+async def get_settings() -> dict[str, Any]:
+    with read_session() as conn:
+        return read_settings(conn)
+
+
+@app.put("/api/settings")
+async def put_settings(payload: SettingsUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    updates = {key: value for key, value in updates.items() if value is not None}
+    with db_session() as conn:
+        current = read_settings(conn)
+        updated = write_settings(conn, current, updates)
+    return updated
+
+
+@app.get("/api/export")
+async def export_data() -> JSONResponse:
+    with read_session() as conn:
+        settings = read_settings(conn)
+        raw_entries = conn.execute(
+            "SELECT * FROM media_entries ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
+        ).fetchall()
+        raw_messages = conn.execute("SELECT * FROM chat_messages ORDER BY id ASC").fetchall()
+        raw_recs = conn.execute("SELECT * FROM recommendations_cache ORDER BY id ASC").fetchall()
+        cache_count = conn.execute("SELECT COUNT(*) AS count FROM anilist_cache").fetchone()["count"]
+
+    export_entries = [entries.row_to_entry(row) for row in raw_entries]
+    export_messages = [chat._row_to_message(row) for row in raw_messages]
+
+    export_recs: list[dict[str, Any]] = []
+    for row in raw_recs:
+        try:
+            import json
+
+            genres = json.loads(row["genres"] or "[]")
+        except (TypeError, ValueError):
+            genres = []
+        export_recs.append(
+            {
+                "anilist_id": row["anilist_id"],
+                "title": row["title"],
+                "cover_image": row["cover_image"],
+                "reason": row["reason"],
+                "media_type": row["media_type"],
+                "genres": genres,
+                "status": row["status"],
+                "total_units": row["total_units"],
+                "created_at": row["created_at"],
+            }
+        )
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    payload = {
+        "app": config.APP_NAME,
+        "version": __version__,
+        "exported_at": utc_now_iso(),
+        "settings": settings,
+        "media_entries": export_entries,
+        "chat_messages": export_messages,
+        "recommendations_cache": export_recs,
+        "counts": {
+            "media_entries": len(export_entries),
+            "chat_messages": len(export_messages),
+            "recommendations": len(export_recs),
+            "anilist_cache_entries": cache_count,
+        },
+    }
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Content-Disposition": f'attachment; filename="anime-tracker-backup-{stamp}.json"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+# ---------------------------------------------------------------------------
+# Ollama discovery + VRAM control
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/ollama/tags")
+async def ollama_tags() -> dict[str, Any]:
+    return await ollama_client.fetch_tags()
+
+
+@app.get("/api/ollama/ps")
+async def ollama_ps() -> dict[str, Any]:
+    return await ollama_client.fetch_ps()
+
+
+@app.post("/api/ollama/switch")
+async def ollama_switch(payload: SwitchModelRequest) -> dict[str, Any]:
+    with read_session() as conn:
+        settings = read_settings(conn)
+    target = payload.model.strip()
+    return await ollama_client.switch_active_model(target, int(settings["num_ctx"]))
+
+
+@app.post("/api/ollama/unload")
+async def ollama_unload(payload: UnloadRequest | None = None) -> dict[str, Any]:
+    with read_session() as conn:
+        settings = read_settings(conn)
+    ps = await ollama_client.fetch_ps()
+    if not ps["online"]:
+        raise OllamaError(ollama_client.offline_message(), code="ollama_offline", status_code=503)
+    loaded = [item["name"] for item in ps["models"]]
+    if not loaded:
+        return {"ok": True, "unloaded": [], "message": "No model is currently loaded."}
+    unloaded = await ollama_client.unload_all_loaded(int(settings["num_ctx"]))
+    return {
+        "ok": True,
+        "unloaded": unloaded,
+        "requested_model": payload.model if payload else None,
+        "message": "Unloaded " + ", ".join(unloaded),
+    }
+
+
+# ---------------------------------------------------------------------------
+# AniList search + sync
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/anilist/search")
+async def anilist_search(
+    query: str = Query(default="", max_length=120),
+    media_type: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1, le=100),
+    per_page: int = Query(default=12, ge=1, le=24),
+) -> dict[str, Any]:
+    return await anilist.search_anilist(
+        query, media_type, page=page, per_page=per_page
+    )
+
+
+@app.post("/api/sync/anilist")
+async def sync_anilist() -> dict[str, Any]:
+    result = await entries.refresh_entries_from_anilist()
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Entries (ranking list + status)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/entries")
+async def list_entries(media_type: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    return entries.list_entries(media_type)
+
+
+@app.get("/api/status")
+async def active_entries(media_type: str | None = Query(default=None)) -> list[dict[str, Any]]:
+    return entries.list_active_entries(media_type)
+
+
+@app.post("/api/entries", status_code=201)
+async def create_entry(payload: EntryCreate) -> dict[str, Any]:
+    if payload.anilist_id is not None:
+        media = await anilist.fetch_media_by_id(payload.anilist_id)
+        if not media:
+            raise NotFoundError("That title could not be found on AniList.")
+        entry, _created = entries.add_entry_from_anilist(
+            media,
+            progress=payload.progress,
+            user_completed=payload.user_completed,
+            liked_notes=payload.liked_notes,
+            disliked_notes=payload.disliked_notes,
+            update_existing=False,
+        )
+        return entry
+
+    if not payload.title or not payload.title.strip():
+        raise ValidationError("Title is required for a manual entry.")
+    if not payload.media_type:
+        raise ValidationError("Choose Anime or Manga for a manual entry.")
+    entry = entries.add_manual_entry(payload.model_dump())
+    return entry
+
+
+@app.patch("/api/entries/{entry_id}")
+async def patch_entry(entry_id: int, payload: EntryUpdate) -> dict[str, Any]:
+    updates = payload.model_dump(exclude_unset=True)
+    return entries.update_entry(entry_id, updates)
+
+
+@app.delete("/api/entries/{entry_id}")
+async def remove_entry(entry_id: int) -> dict[str, Any]:
+    entries.delete_entry(entry_id)
+    return {"ok": True, "deleted": entry_id}
+
+
+# ---------------------------------------------------------------------------
+# Chat with tool calling (streaming NDJSON)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/chat/messages")
+async def chat_messages() -> list[dict[str, Any]]:
+    return chat.list_messages()
+
+
+@app.delete("/api/chat/messages")
+async def clear_chat_messages() -> dict[str, Any]:
+    chat.clear_messages()
+    return {"ok": True}
+
+
+@app.post("/api/chat/stream")
+async def chat_stream(payload: ChatRequest) -> StreamingResponse:
+    generator = chat.chat_stream(payload.message, payload.model)
+    return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# Recommendations
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/recommendations")
+async def get_recommendations() -> dict[str, Any]:
+    return recommendations.list_recommendations()
+
+
+@app.post("/api/recommendations/stream")
+async def generate_recommendations(payload: RecommendationRequest) -> StreamingResponse:
+    generator = recommendations.generate_recommendations_stream(
+        media_filter=payload.media_type,
+        mood_prompt=payload.prompt,
+        requested_model=payload.model,
+    )
+    return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)

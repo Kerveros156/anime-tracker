@@ -1,0 +1,579 @@
+"""Free AniList GraphQL client with a local SQLite response cache.
+
+No API key is required for AniList's public GraphQL endpoint. Every response is
+cached in the local ``anilist_cache`` table (with a TTL) so repeated searches
+are instant and outward API traffic stays small. If AniList is temporarily
+unreachable, still-valid cached entries are returned silently and stale ones
+are used as a fallback.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import html
+import json
+import re
+import time
+from typing import Any
+
+import httpx
+
+from . import config
+from .db import read_session, utc_now_iso
+from .errors import AniListError, ValidationError
+
+MEDIA_TTL_SECONDS = 6 * 60 * 60
+SEARCH_TTL_SECONDS = 6 * 60 * 60
+CANDIDATE_TTL_SECONDS = 6 * 60 * 60
+
+ANILIST_GENRES: list[str] = [
+    "Action",
+    "Adventure",
+    "Comedy",
+    "Drama",
+    "Ecchi",
+    "Fantasy",
+    "Horror",
+    "Mahou Shoujo",
+    "Mecha",
+    "Music",
+    "Mystery",
+    "Psychological",
+    "Romance",
+    "Sci-Fi",
+    "Slice of Life",
+    "Sports",
+    "Supernatural",
+    "Thriller",
+]
+
+MEDIA_FIELDS = """
+fragment MediaFields on Media {
+  id
+  title { romaji english native userPreferred }
+  coverImage { extraLarge large medium color }
+  type
+  format
+  status
+  episodes
+  chapters
+  volumes
+  genres
+  averageScore
+  popularity
+  seasonYear
+  description(asHtml: false)
+  nextAiringEpisode { airingAt timeUntilAiring episode }
+}
+"""
+
+SEARCH_QUERY = (
+    """
+query ($search: String, $type: MediaType, $page: Int, $perPage: Int) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { total currentPage lastPage hasNextPage perPage }
+    media(search: $search, type: $type, isAdult: false) {
+      ...MediaFields
+    }
+  }
+}
+"""
+    + MEDIA_FIELDS
+)
+
+CANDIDATE_QUERY = (
+    """
+query ($search: String, $type: MediaType, $page: Int, $perPage: Int, $genre_in: [String], $sort: [MediaSort]) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { total currentPage lastPage hasNextPage perPage }
+    media(search: $search, type: $type, genre_in: $genre_in, sort: $sort, isAdult: false) {
+      ...MediaFields
+    }
+  }
+}
+"""
+    + MEDIA_FIELDS
+)
+
+MEDIA_BY_ID_QUERY = (
+    """
+query ($id: Int) {
+  Media(id: $id) {
+    ...MediaFields
+  }
+}
+"""
+    + MEDIA_FIELDS
+)
+
+MEDIA_BY_IDS_QUERY = (
+    """
+query ($ids: [Int], $page: Int, $perPage: Int) {
+  Page(page: $page, perPage: $perPage) {
+    pageInfo { total currentPage lastPage hasNextPage perPage }
+    media(id_in: $ids) {
+      ...MediaFields
+    }
+  }
+}
+"""
+    + MEDIA_FIELDS
+)
+
+
+# ---------------------------------------------------------------------------
+# Cache helpers
+# ---------------------------------------------------------------------------
+
+
+def _cache_get(key: str) -> tuple[Any | None, bool]:
+    """Return ``(payload, is_fresh)``; payload is None when absent/corrupt."""
+
+    try:
+        with read_session() as conn:
+            row = conn.execute(
+                "SELECT payload, expires_at FROM anilist_cache WHERE cache_key = ?", (key,)
+            ).fetchone()
+    except Exception:
+        return None, False
+    if not row:
+        return None, False
+    try:
+        payload = json.loads(row["payload"])
+    except (TypeError, ValueError):
+        return None, False
+    return payload, float(row["expires_at"]) > time.time()
+
+
+def _cache_set(key: str, payload: Any, ttl_seconds: int) -> None:
+    try:
+        with read_session() as conn:
+            conn.execute(
+                "INSERT INTO anilist_cache (cache_key, payload, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, "
+                "created_at = excluded.created_at, expires_at = excluded.expires_at",
+                (
+                    key,
+                    json.dumps(payload, ensure_ascii=False),
+                    utc_now_iso(),
+                    time.time() + ttl_seconds,
+                ),
+            )
+            conn.commit()
+    except Exception:
+        # A cache write failure must never break a live request.
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Normalisation helpers
+# ---------------------------------------------------------------------------
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _clean_description(raw: Any) -> str:
+    if not raw:
+        return ""
+    text = html.unescape(str(raw))
+    text = re.sub(r"<br\s*/?>", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > 360:
+        text = text[:357].rstrip() + "…"
+    return text
+
+
+def _display_title(title_block: dict | None) -> str:
+    block = title_block or {}
+    for key in ("userPreferred", "english", "romaji", "native"):
+        value = block.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return "Untitled"
+
+
+def normalize_media(raw: dict) -> dict[str, Any]:
+    """Convert raw AniList media JSON into the shape stored in SQLite."""
+
+    media_type = raw.get("type") if raw.get("type") in ("ANIME", "MANGA") else "ANIME"
+    status = raw.get("status")
+    if status not in ("RELEASING", "FINISHED", "NOT_YET_RELEASED", "HIATUS", "CANCELLED"):
+        status = "FINISHED"
+
+    episodes = _positive_int(raw.get("episodes"))
+    chapters = _positive_int(raw.get("chapters"))
+    next_airing = raw.get("nextAiringEpisode") or None
+    next_at: int | None = None
+    next_episode: int | None = None
+    if media_type == "ANIME" and next_airing:
+        try:
+            if next_airing.get("airingAt") is not None:
+                next_at = int(next_airing["airingAt"])
+            if next_airing.get("episode") is not None:
+                next_episode = int(next_airing["episode"])
+        except (TypeError, ValueError):
+            next_at = next_episode = None
+
+    if media_type == "ANIME":
+        total_units = episodes
+        if status == "FINISHED":
+            latest_aired = episodes
+        elif next_episode is not None:
+            latest_aired = max(next_episode - 1, 0)
+        elif status == "NOT_YET_RELEASED":
+            latest_aired = 0
+        elif status in ("RELEASING", "CANCELLED"):
+            latest_aired = episodes
+        else:
+            latest_aired = None
+    else:
+        # For manga AniList's chapter count is the number released so far; when
+        # the series is finished it is also the total.
+        total_units = chapters
+        latest_aired = chapters if status != "NOT_YET_RELEASED" else 0
+
+    cover = raw.get("coverImage") or {}
+    cover_url = cover.get("extraLarge") or cover.get("large") or cover.get("medium") or ""
+    genres = [str(g) for g in (raw.get("genres") or []) if g]
+
+    return {
+        "anilist_id": int(raw["id"]),
+        "title": _display_title(raw.get("title")),
+        "media_type": media_type,
+        "cover_image": cover_url,
+        "status": status,
+        "format": raw.get("format") or "",
+        "total_units": total_units,
+        "latest_aired_unit": latest_aired,
+        "next_airing_at": next_at if media_type == "ANIME" else None,
+        "next_airing_episode": next_episode if media_type == "ANIME" else None,
+        "genres": genres,
+        "average_score": raw.get("averageScore"),
+        "popularity": raw.get("popularity"),
+        "season_year": raw.get("seasonYear"),
+        "description": _clean_description(raw.get("description")),
+    }
+
+
+def _normalize_page(page: dict) -> dict[str, Any]:
+    """Normalize an AniList ``Page`` object (the value of ``data.Page``)."""
+
+    page = page or {}
+    media = page.get("media") or []
+    info = page.get("pageInfo") or {}
+    results = [normalize_media(item) for item in media if item and item.get("id") is not None]
+    return {
+        "results": results,
+        "page_info": {
+            "total": info.get("total", len(results)),
+            "current_page": info.get("currentPage", 1),
+            "last_page": info.get("lastPage", 1),
+            "has_next_page": bool(info.get("hasNextPage", False)),
+            "per_page": info.get("perPage", len(results)),
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# GraphQL transport
+# ---------------------------------------------------------------------------
+
+
+def _friendly_http_error(status: int, body: Any) -> AniListError:
+    message = ""
+    if isinstance(body, dict):
+        errors = body.get("errors") or []
+        if errors and isinstance(errors[0], dict):
+            message = str(errors[0].get("message") or "")
+    error_lower = message.lower()
+    if status == 404 or "not found" in error_lower:
+        return AniListError("AniList could not find that title.", code="anilist_not_found", status_code=404)
+    if status == 429:
+        return AniListError(
+            "AniList is rate-limiting requests right now. Wait a moment and try again.",
+            code="anilist_rate_limited",
+            status_code=429,
+        )
+    if status >= 500:
+        return AniListError(
+            "AniList is having server trouble right now. Try again shortly.",
+            code="anilist_unavailable",
+            status_code=502,
+        )
+    return AniListError(
+        f"AniList rejected the request ({status}){': ' + message if message else '.'}",
+        code="anilist_error",
+        status_code=502,
+    )
+
+
+async def _graphql(
+    query: str,
+    variables: dict[str, Any],
+    *,
+    cache_key: str | None = None,
+    ttl_seconds: int = MEDIA_TTL_SECONDS,
+    force_refresh: bool = False,
+    stale_on_error: bool = True,
+) -> dict[str, Any]:
+    """POST a GraphQL query, using the SQLite cache when appropriate."""
+
+    stale_payload: Any | None = None
+    if cache_key and not force_refresh:
+        cached, is_fresh = _cache_get(cache_key)
+        if cached is not None and is_fresh:
+            return cached
+        if cached is not None:
+            stale_payload = cached
+
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": config.ANILIST_USER_AGENT,
+    }
+    payload = {"query": query, "variables": variables}
+    timeout = httpx.Timeout(22.0, connect=8.0)
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
+            for attempt in range(2):
+                response = await client.post(config.ANILIST_URL, json=payload)
+                if response.status_code == 429 and attempt == 0:
+                    retry_after = response.headers.get("Retry-After", "2")
+                    try:
+                        delay = min(max(float(retry_after), 1.0), 3.0)
+                    except ValueError:
+                        delay = 2.0
+                    await asyncio.sleep(delay)
+                    continue
+                break
+    except (httpx.TimeoutException, httpx.RequestError):
+        if stale_payload is not None and stale_on_error:
+            return stale_payload
+        raise AniListError(
+            "Couldn't reach AniList. Check your internet connection and try again.",
+            code="anilist_unreachable",
+            status_code=503,
+        ) from None
+
+    if response.status_code >= 400:
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        error = _friendly_http_error(response.status_code, body)
+        if stale_payload is not None and stale_on_error and error.code != "anilist_not_found":
+            return stale_payload
+        raise error
+
+    try:
+        data = response.json()
+    except ValueError:
+        if stale_payload is not None and stale_on_error:
+            return stale_payload
+        raise AniListError("AniList returned an unreadable response.", code="anilist_bad_response") from None
+
+    if isinstance(data, dict) and data.get("errors") and not data.get("data"):
+        errors = data.get("errors") or []
+        first = errors[0] if errors and isinstance(errors[0], dict) else {}
+        status = int(first.get("status") or 502)
+        if status == 404 or "not found" in str(first.get("message", "")).lower():
+            raise AniListError("AniList could not find that title.", code="anilist_not_found", status_code=404)
+        error = _friendly_http_error(status, data)
+        if stale_payload is not None and stale_on_error:
+            return stale_payload
+        raise error
+
+    result = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        if stale_payload is not None and stale_on_error:
+            return stale_payload
+        raise AniListError("AniList returned an unexpected response.", code="anilist_bad_response")
+
+    if cache_key:
+        _cache_set(cache_key, result, ttl_seconds)
+    return result
+
+
+# ---------------------------------------------------------------------------
+# Public API used by routes, tools and recommendations
+# ---------------------------------------------------------------------------
+
+
+def normalize_media_type(media_type: str | None) -> str | None:
+    if media_type is None:
+        return None
+    value = str(media_type).strip().upper()
+    if value in ("", "ALL", "BOTH"):
+        return None
+    if value not in ("ANIME", "MANGA"):
+        raise ValidationError("media_type must be ANIME or MANGA.")
+    return value
+
+
+async def search_anilist(
+    query: str,
+    media_type: str | None = None,
+    *,
+    page: int = 1,
+    per_page: int = 20,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    """Search AniList (cached for 6 hours). Returns normalized results + page info."""
+
+    query_text = (query or "").strip()
+    media_type_value = normalize_media_type(media_type)
+    try:
+        page_number = max(1, int(page))
+        page_size = max(1, min(int(per_page), 24))
+    except (TypeError, ValueError):
+        raise ValidationError("page and per_page must be numbers.") from None
+
+    if not query_text and not media_type_value:
+        raise ValidationError("Enter a search term or choose Anime / Manga.")
+    if len(query_text) > 120:
+        raise ValidationError("Search term is too long.")
+
+    cache_key = f"search:v1:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    variables: dict[str, Any] = {"page": page_number, "perPage": page_size}
+    if query_text:
+        variables["search"] = query_text
+    if media_type_value:
+        variables["type"] = media_type_value
+
+    raw = await _graphql(
+        SEARCH_QUERY,
+        variables,
+        cache_key=cache_key,
+        ttl_seconds=SEARCH_TTL_SECONDS,
+        force_refresh=force_refresh,
+    )
+    return _normalize_page(raw.get("Page") or {})
+
+
+async def search_candidates(
+    search: str | None = None,
+    genres: list[str] | None = None,
+    media_type: str = "ANIME",
+    *,
+    limit: int = 12,
+    sort: list[str] | None = None,
+    page: int = 1,
+    force_refresh: bool = False,
+) -> list[dict[str, Any]]:
+    """Fetch real, popular/well-rated AniList titles for recommendation candidates."""
+
+    type_value = normalize_media_type(media_type) or "ANIME"
+    search_text = (search or "").strip()
+    clean_genres = [g for g in (genres or []) if g in ANILIST_GENRES][:3]
+    sort_values = sort or ["POPULARITY_DESC", "SCORE_DESC"]
+    page_number = max(1, int(page or 1))
+    page_size = max(1, min(int(limit or 12), 24))
+
+    cache_key = (
+        "cand:v1:"
+        + json.dumps(
+            [type_value, search_text.casefold(), clean_genres, sort_values, page_number, page_size],
+            separators=(",", ":"),
+        )
+    )
+    variables: dict[str, Any] = {
+        "type": type_value,
+        "page": page_number,
+        "perPage": page_size,
+        "sort": sort_values,
+    }
+    if search_text:
+        variables["search"] = search_text
+    if clean_genres:
+        variables["genre_in"] = clean_genres
+
+    raw = await _graphql(
+        CANDIDATE_QUERY,
+        variables,
+        cache_key=cache_key,
+        ttl_seconds=CANDIDATE_TTL_SECONDS,
+        force_refresh=force_refresh,
+    )
+    return _normalize_page(raw.get("Page") or {})["results"]
+
+
+async def fetch_media_by_id(anilist_id: int, *, force_refresh: bool = False) -> dict[str, Any] | None:
+    """Fetch one title's metadata by AniList ID. Returns None when not found."""
+
+    try:
+        media_id = int(anilist_id)
+    except (TypeError, ValueError):
+        raise ValidationError("anilist_id must be an integer.") from None
+    if media_id <= 0:
+        raise ValidationError("anilist_id must be positive.")
+
+    cache_key = f"media:v1:{media_id}"
+    try:
+        raw = await _graphql(
+            MEDIA_BY_ID_QUERY,
+            {"id": media_id},
+            cache_key=cache_key,
+            ttl_seconds=MEDIA_TTL_SECONDS,
+            force_refresh=force_refresh,
+        )
+    except AniListError as exc:
+        if exc.code == "anilist_not_found":
+            return None
+        raise
+
+    media_raw = raw.get("Media")
+    if not media_raw:
+        return None
+    media = normalize_media(media_raw)
+    if force_refresh or cache_key:
+        # Keep an independently addressable copy so later cache reads can find it.
+        if not force_refresh:
+            _cache_set(cache_key, {"Media": media_raw}, MEDIA_TTL_SECONDS)
+    return media
+
+
+async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> dict[int, dict[str, Any]]:
+    """Batch-fetch AniList metadata (used by "Refresh AniList Data")."""
+
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in ids:
+        try:
+            value = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if value > 0 and value not in seen:
+            seen.add(value)
+            clean_ids.append(value)
+
+    found: dict[int, dict[str, Any]] = {}
+    batch_size = 25
+    for start in range(0, len(clean_ids), batch_size):
+        batch = clean_ids[start : start + batch_size]
+        raw = await _graphql(
+            MEDIA_BY_IDS_QUERY,
+            {"ids": batch, "page": 1, "perPage": len(batch)},
+            force_refresh=force_refresh,
+            stale_on_error=False,
+        )
+        page = raw.get("Page") or {}
+        for item in page.get("media") or []:
+            if not item or item.get("id") is None:
+                continue
+            try:
+                media = normalize_media(item)
+            except Exception:
+                continue
+            found[media["anilist_id"]] = media
+            raw_for_cache = item
+            _cache_set(f"media:v1:{media['anilist_id']}", {"Media": raw_for_cache}, MEDIA_TTL_SECONDS)
+    return found

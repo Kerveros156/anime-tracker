@@ -1,0 +1,77 @@
+"""Typed access to the key/value ``settings`` table."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from typing import Any
+
+from . import config
+from .errors import ValidationError
+
+# Go-style duration strings ("5m", "1h30m"), a plain number of seconds, "0" or "-1".
+_KEEP_ALIVE_RE = re.compile(r"^(?:-?\d+(?:\.\d+)?|(?:-?\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+)$")
+
+
+def validate_num_ctx(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise ValidationError("num_ctx must be a whole number.") from None
+    if isinstance(value, bool) or number < config.MIN_NUM_CTX or number > config.MAX_NUM_CTX:
+        raise ValidationError(
+            f"num_ctx must be between {config.MIN_NUM_CTX:,} and {config.MAX_NUM_CTX:,} tokens."
+        )
+    return number
+
+
+def validate_keep_alive(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or len(text) > 24 or not _KEEP_ALIVE_RE.match(text):
+        raise ValidationError(
+            "keep_alive must look like 5m, 30m, 1h, 1h30m, 0, -1, or a number of seconds."
+        )
+    return text
+
+
+def validate_model_name(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text or len(text) > 200 or any(ch in text for ch in "\r\n\t"):
+        raise ValidationError("Model name must be a short, non-empty string.")
+    return text
+
+
+def read_settings(conn: sqlite3.Connection) -> dict[str, Any]:
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    raw = {row["key"]: row["value"] for row in rows}
+    try:
+        num_ctx = int(raw.get("num_ctx", config.DEFAULT_NUM_CTX))
+    except (TypeError, ValueError):
+        num_ctx = config.DEFAULT_NUM_CTX
+    num_ctx = max(config.MIN_NUM_CTX, min(config.MAX_NUM_CTX, num_ctx))
+    keep_alive = raw.get("keep_alive", config.DEFAULT_KEEP_ALIVE)
+    if not _KEEP_ALIVE_RE.match(str(keep_alive)):
+        keep_alive = config.DEFAULT_KEEP_ALIVE
+    return {
+        "default_model": (raw.get("default_model") or config.DEFAULT_MODEL).strip() or config.DEFAULT_MODEL,
+        "num_ctx": num_ctx,
+        "keep_alive": str(keep_alive),
+    }
+
+
+def write_settings(conn: sqlite3.Connection, current: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(current)
+    if updates.get("default_model") is not None:
+        merged["default_model"] = validate_model_name(updates["default_model"])
+    if updates.get("num_ctx") is not None:
+        merged["num_ctx"] = validate_num_ctx(updates["num_ctx"])
+    if updates.get("keep_alive") is not None:
+        merged["keep_alive"] = validate_keep_alive(updates["keep_alive"])
+
+    for key in ("default_model", "num_ctx", "keep_alive"):
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(merged[key])),
+        )
+    return merged

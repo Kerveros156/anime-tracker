@@ -1,0 +1,412 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, RefreshCw } from 'lucide-react'
+import { api } from './api'
+import { cn } from './lib/format'
+import { MobileNav, NAV_ITEMS, Sidebar } from './components/Sidebar'
+import TopBar from './components/TopBar'
+import ChatView from './components/ChatView'
+import MyListView from './components/MyListView'
+import StatusView from './components/StatusView'
+import RecommendationsView from './components/RecommendationsView'
+import SettingsModal from './components/SettingsModal'
+import Toasts from './components/Toasts'
+
+const EMPTY_STATS = { entries: 0, active: 0, anime: 0, manga: 0, ranked: 0 }
+const FALLBACK_MODEL = 'gemma4:12b'
+
+export default function App() {
+  const [tab, setTab] = useState('chat')
+  const [settings, setSettings] = useState(null)
+  const [activeModel, setActiveModel] = useState(null)
+
+  const [online, setOnline] = useState(null)
+  const [models, setModels] = useState([])
+  const [loaded, setLoaded] = useState([])
+  const [refreshingModels, setRefreshingModels] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const [unloading, setUnloading] = useState(false)
+  const [backendDown, setBackendDown] = useState(false)
+
+  const [stats, setStats] = useState(EMPTY_STATS)
+  const [refreshKey, setRefreshKey] = useState(0)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [toasts, setToasts] = useState([])
+
+  const onlineRef = useRef(null)
+  const activeModelRef = useRef(null)
+  const switchingRef = useRef(false)
+  const settingDefaultRef = useRef(false)
+  const unloadingRef = useRef(false)
+  const backendDownRef = useRef(false)
+  const toastIdRef = useRef(0)
+  const timersRef = useRef(new Set())
+
+  useEffect(() => {
+    activeModelRef.current = activeModel
+  }, [activeModel])
+
+  useEffect(() => {
+    backendDownRef.current = backendDown
+  }, [backendDown])
+
+  useEffect(
+    () => () => {
+      for (const timer of timersRef.current) window.clearTimeout(timer)
+      timersRef.current.clear()
+    },
+    [],
+  )
+
+  // ---------------------------------------------------------------- toasts
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((toast) => toast.id !== id))
+  }, [])
+
+  const notify = useCallback((message, type = 'info') => {
+    if (!message) return
+    toastIdRef.current += 1
+    const id = toastIdRef.current
+    setToasts((prev) => [...prev.slice(-3), { id, message, type }])
+    const timer = window.setTimeout(() => {
+      timersRef.current.delete(timer)
+      setToasts((prev) => prev.filter((toast) => toast.id !== id))
+    }, 5600)
+    timersRef.current.add(timer)
+  }, [])
+
+  // ---------------------------------------------------------------- data
+  const loadStats = useCallback(async () => {
+    try {
+      const data = await api.stats()
+      setStats({ ...EMPTY_STATS, ...(data || {}) })
+    } catch {
+      // sidebar counters are non-critical; keep the last known values
+    }
+  }, [])
+
+  const handleDataChanged = useCallback(() => {
+    loadStats()
+    setRefreshKey((key) => key + 1)
+  }, [loadStats])
+
+  // ---------------------------------------------------------------- Ollama
+  const refreshTags = useCallback(async ({ silent = false } = {}) => {
+    if (!silent) setRefreshingModels(true)
+    try {
+      const tags = await api.getOllamaTags()
+      const isOnline = Boolean(tags?.online)
+      onlineRef.current = isOnline
+      setOnline(isOnline)
+      setModels(isOnline && Array.isArray(tags?.models) ? tags.models : [])
+      setBackendDown(false)
+      if (!isOnline) {
+        setLoaded([])
+      } else {
+        try {
+          const ps = await api.getOllamaPs()
+          onlineRef.current = Boolean(ps?.online)
+          setOnline(Boolean(ps?.online))
+          setLoaded(ps?.online && Array.isArray(ps?.models) ? ps.models : [])
+        } catch {
+          // keep the tags result if the ps call hiccups
+        }
+      }
+      return tags
+    } catch (err) {
+      if (err?.code === 'backend_offline') setBackendDown(true)
+      return null
+    } finally {
+      if (!silent) setRefreshingModels(false)
+    }
+  }, [])
+
+  const refreshPs = useCallback(async () => {
+    try {
+      const ps = await api.getOllamaPs()
+      const isOnline = Boolean(ps?.online)
+      const wasOffline = onlineRef.current === false
+      const wasBackendDown = backendDownRef.current
+      onlineRef.current = isOnline
+      backendDownRef.current = false
+      setOnline(isOnline)
+      setLoaded(isOnline && Array.isArray(ps?.models) ? ps.models : [])
+      setBackendDown(false)
+      if (isOnline && (wasOffline || wasBackendDown)) {
+        await refreshTags({ silent: true })
+      }
+      return ps
+    } catch (err) {
+      if (err?.code === 'backend_offline') {
+        backendDownRef.current = true
+        setBackendDown(true)
+      }
+      return null
+    }
+  }, [refreshTags])
+
+  const handleRetryConnection = useCallback(() => {
+    refreshTags()
+  }, [refreshTags])
+
+  // Initial boot: settings + stats + Ollama discovery.
+  useEffect(() => {
+    let cancelled = false
+    const bootstrap = async () => {
+      try {
+        const data = await api.getSettings()
+        if (cancelled) return
+        setSettings(data)
+        setActiveModel((prev) => prev || data?.default_model || FALLBACK_MODEL)
+        backendDownRef.current = false
+        setBackendDown(false)
+      } catch (err) {
+        if (cancelled) return
+        if (err?.code === 'backend_offline') {
+          backendDownRef.current = true
+          setBackendDown(true)
+        }
+        setActiveModel((prev) => prev || FALLBACK_MODEL)
+      }
+      if (!cancelled) {
+        loadStats()
+        refreshTags()
+      }
+    }
+    bootstrap()
+    return () => {
+      cancelled = true
+    }
+  }, [loadStats, refreshTags])
+
+  // Poll /api/ps every 5 seconds for live VRAM state; rediscover models periodically.
+  useEffect(() => {
+    const psTimer = window.setInterval(() => {
+      if (!document.hidden) refreshPs()
+    }, 5000)
+    const tagsTimer = window.setInterval(() => {
+      if (!document.hidden) refreshTags({ silent: true })
+    }, 30000)
+    const onVisible = () => {
+      if (document.hidden) return
+      refreshPs()
+      refreshTags({ silent: true })
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(psTimer)
+      window.clearInterval(tagsTimer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [refreshPs, refreshTags])
+
+  const handleSelectModel = useCallback(
+    async (model) => {
+      if (!model || switchingRef.current) return
+      switchingRef.current = true
+      setSwitching(true)
+      try {
+        const result = await api.switchModel(model)
+        setActiveModel(model)
+        await refreshPs()
+        await refreshTags({ silent: true })
+        const unloadedNames = Array.isArray(result?.unloaded) ? result.unloaded : []
+        if (unloadedNames.length > 0) {
+          notify(`Active model: ${model}. Unloaded ${unloadedNames.join(', ')} to free VRAM.`, 'success')
+        } else {
+          notify(`Active model switched to ${model}.`, 'success')
+        }
+      } catch (err) {
+        if (err?.code === 'backend_offline') setBackendDown(true)
+        notify(err?.message || `Could not switch to ${model}.`, 'error')
+        refreshPs()
+      } finally {
+        switchingRef.current = false
+        setSwitching(false)
+      }
+    },
+    [notify, refreshPs, refreshTags],
+  )
+
+  const handleSetDefault = useCallback(
+    async (model) => {
+      if (!model || settingDefaultRef.current) return
+      settingDefaultRef.current = true
+      try {
+        const updated = await api.updateSettings({ default_model: model })
+        setSettings(updated)
+        if (model !== activeModelRef.current) {
+          let result = null
+          try {
+            result = await api.switchModel(model)
+          } catch {
+            // The default was saved even if unloading the previous model failed.
+          }
+          setActiveModel(model)
+          await refreshPs()
+          const unloadedNames = Array.isArray(result?.unloaded) ? result.unloaded : []
+          notify(
+            unloadedNames.length > 0
+              ? `${model} is now your default model. Unloaded ${unloadedNames.join(', ')} to free VRAM.`
+              : `${model} is now your default model.`,
+            'success',
+          )
+        } else {
+          notify(`${model} is now your default model.`, 'success')
+        }
+        await refreshTags({ silent: true })
+      } catch (err) {
+        notify(err?.message || 'Could not set the default model.', 'error')
+      } finally {
+        settingDefaultRef.current = false
+      }
+    },
+    [notify, refreshPs, refreshTags],
+  )
+
+  const handleUnload = useCallback(async () => {
+    if (unloadingRef.current) return
+    unloadingRef.current = true
+    setUnloading(true)
+    try {
+      const result = await api.unloadModel(activeModelRef.current)
+      await refreshPs()
+      notify(result?.message || 'Unloaded the model from VRAM.', 'success')
+    } catch (err) {
+      if (err?.code === 'backend_offline') setBackendDown(true)
+      notify(err?.message || 'Could not unload the model.', 'error')
+      refreshPs()
+    } finally {
+      unloadingRef.current = false
+      setUnloading(false)
+    }
+  }, [notify, refreshPs])
+
+  const handleSettingsUpdated = useCallback((updated) => {
+    if (!updated) return
+    setSettings(updated)
+    setActiveModel((prev) => prev || updated.default_model)
+  }, [])
+
+  const currentModel = activeModel || settings?.default_model || FALLBACK_MODEL
+  const defaultModel = settings?.default_model || FALLBACK_MODEL
+  const modelInstalled = online === true ? models.some((model) => model.name === currentModel) : null
+
+  const navItem = useMemo(() => NAV_ITEMS.find((item) => item.id === tab) || NAV_ITEMS[0], [tab])
+
+  const engineProps = {
+    activeModel: currentModel,
+    settings,
+    ollamaOnline: online,
+    modelInstalled,
+  }
+
+  return (
+    <div className="app-bg flex h-full min-h-0 overflow-hidden text-slate-100">
+      <Sidebar tab={tab} onNavigate={setTab} stats={stats} onOpenSettings={() => setSettingsOpen(true)} />
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <TopBar
+          title={navItem.title}
+          subtitle={navItem.subtitle}
+          activeModel={currentModel}
+          defaultModel={defaultModel}
+          models={models}
+          loaded={loaded}
+          online={online}
+          onSelectModel={handleSelectModel}
+          onSetDefault={handleSetDefault}
+          onRefreshModels={() => refreshTags()}
+          refreshingModels={refreshingModels}
+          switching={switching}
+          unloading={unloading}
+          onUnload={handleUnload}
+          onOpenSettings={() => setSettingsOpen(true)}
+          numCtx={settings?.num_ctx}
+          keepAlive={settings?.keep_alive}
+        />
+
+        {backendDown && (
+          <div
+            role="alert"
+            className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-2.5 text-[12.5px] leading-relaxed text-rose-50 sm:mx-4 lg:mx-8"
+          >
+            <span className="flex min-w-0 items-start gap-2">
+              <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+              <span>
+                Can&apos;t reach the local backend. Make sure the app is running (start.bat / start.sh) — retrying
+                automatically.
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                refreshPs()
+                refreshTags({ silent: true })
+                loadStats()
+              }}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-100 transition-colors hover:bg-rose-300/20"
+            >
+              <RefreshCw size={12} />
+              Retry
+            </button>
+          </div>
+        )}
+
+        <main className="relative min-h-0 flex-1 overflow-hidden">
+          <div className={cn('h-full', tab === 'chat' ? 'block' : 'hidden')} aria-hidden={tab !== 'chat'}>
+            <ChatView
+              {...engineProps}
+              models={models}
+              refreshPs={refreshPs}
+              onDataChanged={handleDataChanged}
+              onRetryConnection={handleRetryConnection}
+              onOpenSettings={() => setSettingsOpen(true)}
+              notify={notify}
+            />
+          </div>
+          <div className={cn('h-full', tab === 'list' ? 'block' : 'hidden')} aria-hidden={tab !== 'list'}>
+            <MyListView refreshKey={refreshKey} onDataChanged={handleDataChanged} notify={notify} />
+          </div>
+          <div className={cn('h-full', tab === 'status' ? 'block' : 'hidden')} aria-hidden={tab !== 'status'}>
+            <StatusView
+              refreshKey={refreshKey}
+              onDataChanged={handleDataChanged}
+              onNavigate={setTab}
+              notify={notify}
+              totalEntries={stats.entries}
+            />
+          </div>
+          <div
+            className={cn('h-full', tab === 'recommendations' ? 'block' : 'hidden')}
+            aria-hidden={tab !== 'recommendations'}
+          >
+            <RecommendationsView
+              {...engineProps}
+              refreshKey={refreshKey}
+              hasEntries={stats.entries > 0}
+              onDataChanged={handleDataChanged}
+              onNavigate={setTab}
+              onRetryConnection={handleRetryConnection}
+              notify={notify}
+            />
+          </div>
+        </main>
+
+        <MobileNav tab={tab} onNavigate={setTab} onOpenSettings={() => setSettingsOpen(true)} stats={stats} />
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={settings}
+        onSettingsUpdated={handleSettingsUpdated}
+        onDataChanged={handleDataChanged}
+        notify={notify}
+        ollamaOnline={online}
+        activeModel={currentModel}
+      />
+
+      <Toasts toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  )
+}

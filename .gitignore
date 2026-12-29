@@ -1,0 +1,38 @@
+# Local runtime data (private)
+tracker.db
+tracker.db-wal
+tracker.db-shm
+*.db
+*.sqlite
+*.sqlite3
+backups/
+exports/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+frontend/.deps.sha256
+npm-debug.log*
+yarn-error.log*
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log

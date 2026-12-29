@@ -1,0 +1,632 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  Activity,
+  AlertCircle,
+  AlertTriangle,
+  CalendarClock,
+  Check,
+  Copy,
+  Cpu,
+  ListOrdered,
+  Loader2,
+  MessageSquare,
+  Pencil,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  Wrench,
+  X,
+} from 'lucide-react'
+import { api, streamNdjson } from '../api'
+import { cn, formatChatTime } from '../lib/format'
+import EngineBanner from './EngineBanner'
+import Markdown from './Markdown'
+
+const TOOL_ICONS = {
+  get_my_watching_list: Activity,
+  get_my_rankings: ListOrdered,
+  get_upcoming_releases: CalendarClock,
+  search_anilist: MessageSquare,
+  add_or_update_entry: Pencil,
+  set_rank: ListOrdered,
+}
+
+const SUGGESTIONS = [
+  {
+    icon: CalendarClock,
+    title: "What's airing soon?",
+    desc: 'Next 30 days across my list',
+    prompt: "What's airing in the next 30 days from my list?",
+  },
+  {
+    icon: Activity,
+    title: 'What am I behind on?',
+    desc: 'Unfinished episodes and chapters',
+    prompt: 'What am I behind on right now?',
+  },
+  {
+    icon: ListOrdered,
+    title: 'Show my top 5',
+    desc: 'Rankings and what I liked',
+    prompt: 'Show me my top 5 ranked entries and what I liked about them.',
+  },
+  {
+    icon: Pencil,
+    title: 'Update my progress',
+    desc: 'Just say what you finished',
+    prompt: 'I watched 2 more episodes of Frieren. Update my progress.',
+  },
+]
+
+function ToolBadge({ tool }) {
+  const Icon = TOOL_ICONS[tool.name] || Wrench
+  const status = tool.status || 'done'
+  const running = status === 'running'
+  const failed = status === 'error'
+  return (
+    <span
+      title={tool.summary || tool.error || tool.label}
+      className={cn(
+        'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium leading-none',
+        failed
+          ? 'border-amber-400/20 bg-amber-400/[0.06] text-amber-200'
+          : 'border-white/[0.07] bg-white/[0.035] text-slate-300',
+      )}
+    >
+      {running ? (
+        <Loader2 size={11} className="shrink-0 animate-spin text-brand-300" />
+      ) : failed ? (
+        <AlertTriangle size={11} className="shrink-0 text-amber-300" />
+      ) : (
+        <Icon size={11} className="shrink-0 text-brand-300/80" />
+      )}
+      <span className="shrink-0">{tool.label || 'Used a tool'}</span>
+      {tool.summary && (
+        <span className="hidden max-w-[190px] truncate text-slate-500 sm:inline">· {tool.summary}</span>
+      )}
+    </span>
+  )
+}
+
+function TypingDots() {
+  return (
+    <span className="inline-flex items-center gap-1">
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300 [animation-delay:-0.3s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300 [animation-delay:-0.15s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300" />
+    </span>
+  )
+}
+
+function LiveStatus({ tools }) {
+  const running = tools.some((tool) => tool.status === 'running')
+  let text = 'Thinking'
+  if (running) text = 'Working on it'
+  else if (tools.length > 0) text = 'Writing your answer'
+  return (
+    <div className="flex items-center gap-2 text-[12px] text-slate-500">
+      <TypingDots />
+      <span>{text}…</span>
+    </div>
+  )
+}
+
+function AssistantMessage({ message }) {
+  const [copied, setCopied] = useState(false)
+  const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : []
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(message.content || '')
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1600)
+    } catch {
+      // Clipboard may be blocked by browser permissions; fail quietly.
+    }
+  }
+
+  return (
+    <div className="group flex animate-fade-in gap-3 sm:gap-3.5">
+      <div className="glow-orb mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
+        <Sparkles size={14} strokeWidth={2.2} />
+      </div>
+      <div className="min-w-0 flex-1 pt-0.5">
+        {toolCalls.length > 0 && (
+          <div className="mb-2.5 flex flex-wrap gap-1.5">
+            {toolCalls.map((tool, index) => (
+              <ToolBadge key={tool.id || `${tool.name}-${index}`} tool={tool} />
+            ))}
+          </div>
+        )}
+        <Markdown>{message.content}</Markdown>
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-slate-600 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
+          <span>{formatChatTime(message.created_at)}</span>
+          {message.model_used && (
+            <>
+              <span className="h-1 w-1 rounded-full bg-slate-700" />
+              <span className="max-w-[180px] truncate">{message.model_used}</span>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-slate-200"
+            aria-label="Copy reply"
+          >
+            {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+            {copied ? 'Copied' : 'Copy'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function SkeletonMessages() {
+  return (
+    <div className="space-y-7 py-2">
+      {[0, 1, 2].map((index) => (
+        <div key={index} className={cn('flex gap-3.5', index === 1 && 'justify-end')}>
+          {index !== 1 && <div className="shimmer h-8 w-8 shrink-0 rounded-xl" />}
+          <div className={cn('space-y-2.5', index === 1 ? 'w-[55%]' : 'flex-1')}>
+            <div
+              className={cn('shimmer h-3.5 rounded-full', index === 1 ? 'ml-auto w-full' : index === 2 ? 'w-[78%]' : 'w-[92%]')}
+            />
+            <div className="shimmer h-3.5 w-[64%] rounded-full" />
+            {index !== 1 && <div className="shimmer h-3.5 w-[46%] rounded-full" />}
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export default function ChatView({
+  activeModel,
+  settings,
+  ollamaOnline,
+  modelInstalled,
+  models,
+  refreshPs,
+  onDataChanged,
+  onRetryConnection,
+  onOpenSettings,
+  notify,
+}) {
+  const [messages, setMessages] = useState([])
+  const [loadingMessages, setLoadingMessages] = useState(true)
+  const [loadError, setLoadError] = useState(null)
+  const [input, setInput] = useState('')
+  const [streaming, setStreaming] = useState(false)
+  const [live, setLive] = useState({ content: '', thinkingChars: 0, tools: [] })
+  const [error, setError] = useState(null)
+  const [clearing, setClearing] = useState(false)
+
+  const scrollRef = useRef(null)
+  const textareaRef = useRef(null)
+  const nearBottomRef = useRef(true)
+  const abortRef = useRef(null)
+  const liveRef = useRef(live)
+  liveRef.current = live
+
+  const reloadMessages = useCallback(async () => {
+    try {
+      const data = await api.getChatMessages()
+      setMessages(Array.isArray(data) ? data : [])
+      setLoadError(null)
+      return data
+    } catch (err) {
+      setLoadError(err?.message || 'Could not load your chat history.')
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    setLoadingMessages(true)
+    api
+      .getChatMessages()
+      .then((data) => {
+        if (cancelled) return
+        setMessages(Array.isArray(data) ? data : [])
+        setLoadingMessages(false)
+        nearBottomRef.current = true
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setLoadError(err?.message || 'Could not load your chat history.')
+        setLoadingMessages(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  useEffect(
+    () => () => {
+      abortRef.current?.abort()
+    },
+    [],
+  )
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+  }, [input])
+
+  useEffect(() => {
+    if (loadingMessages) return
+    if (streaming || (messages.length > 0 && nearBottomRef.current)) {
+      const el = scrollRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    }
+  }, [messages, live, streaming, loadingMessages, error])
+
+  const handleScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    nearBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 150
+  }
+
+  const stopGeneration = () => {
+    abortRef.current?.abort()
+  }
+
+  const sendMessage = async (overrideText) => {
+    const text = String(overrideText ?? input).trim()
+    if (!text || streaming) return
+    if (overrideText === undefined) setInput('')
+    setError(null)
+    setLoadError(null)
+
+    const controller = new AbortController()
+    abortRef.current = controller
+    const tempId = `temp-${Date.now()}`
+    const tempUser = {
+      id: tempId,
+      role: 'user',
+      content: text,
+      tool_calls: [],
+      model_used: null,
+      created_at: new Date().toISOString(),
+    }
+    nearBottomRef.current = true
+    setMessages((prev) => [...prev, tempUser])
+    setLive({ content: '', thinkingChars: 0, tools: [] })
+    setStreaming(true)
+
+    let finalReceived = false
+    let streamError = null
+    let aborted = false
+
+    try {
+      await streamNdjson('/api/chat/stream', {
+        body: { message: text, model: activeModel },
+        signal: controller.signal,
+        onEvent: (event) => {
+          switch (event.type) {
+            case 'start':
+              setMessages((prev) => prev.map((m) => (m.id === tempId ? event.user_message : m)))
+              break
+            case 'thinking':
+              setLive((prev) => ({ ...prev, thinkingChars: prev.thinkingChars + (event.content?.length || 0) }))
+              break
+            case 'delta':
+              setLive((prev) => ({ ...prev, content: prev.content + (event.content || '') }))
+              break
+            case 'tool_start':
+              setLive((prev) => ({
+                ...prev,
+                tools: [
+                  ...prev.tools,
+                  { id: event.id, name: event.name, label: event.label, status: 'running' },
+                ],
+              }))
+              break
+            case 'tool_result':
+              setLive((prev) => ({
+                ...prev,
+                tools: prev.tools.map((tool) =>
+                  tool.id === event.id
+                    ? {
+                        ...tool,
+                        status: event.ok ? 'done' : 'error',
+                        summary: event.summary,
+                        error: event.error,
+                      }
+                    : tool,
+                ),
+              }))
+              break
+            case 'done':
+              finalReceived = true
+              setMessages((prev) => [...prev, event.message])
+              setLive({ content: '', thinkingChars: 0, tools: [] })
+              break
+            case 'error':
+              streamError = event.message || 'Something went wrong while generating a reply.'
+              break
+            default:
+              break
+          }
+        },
+      })
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        aborted = true
+      } else {
+        streamError = err?.message || 'Something went wrong while chatting.'
+      }
+    }
+
+    if (!finalReceived) {
+      if (streamError) setError(streamError)
+      await reloadMessages()
+    }
+    if (abortRef.current === controller) abortRef.current = null
+    setLive({ content: '', thinkingChars: 0, tools: [] })
+    setStreaming(false)
+    refreshPs?.()
+    if (!aborted) onDataChanged?.()
+  }
+
+  const handleKeyDown = (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      if (!streaming) sendMessage()
+    }
+  }
+
+  const handleClearChat = async () => {
+    if (streaming || clearing) return
+    if (!window.confirm('Clear the whole conversation? This removes saved messages from your local database.')) return
+    setClearing(true)
+    try {
+      await api.clearChatMessages()
+      setMessages([])
+      setError(null)
+      nearBottomRef.current = true
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
+      notify?.('Chat history cleared.', 'info')
+    } catch (err) {
+      notify?.(err?.message || 'Could not clear chat history.', 'error')
+    } finally {
+      setClearing(false)
+    }
+  }
+
+  const hasMessages = messages.length > 0 || streaming
+  const currentModel = activeModel || settings?.default_model || 'gemma4:12b'
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="shrink-0 px-3 pt-3 sm:px-4 lg:px-8">
+        <div className="mx-auto max-w-3xl">
+          <EngineBanner
+            ollamaOnline={ollamaOnline}
+            modelInstalled={modelInstalled}
+            activeModel={activeModel}
+            defaultModel={settings?.default_model}
+            onRetry={onRetryConnection}
+          />
+        </div>
+      </div>
+
+      {hasMessages && !loadingMessages && (
+        <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between px-4 pb-0 pt-3 text-[11px] text-slate-500 sm:px-6">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+            Conversation saved locally
+          </span>
+          <button
+            type="button"
+            onClick={handleClearChat}
+            disabled={streaming || clearing}
+            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200 disabled:opacity-40"
+          >
+            {clearing ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
+            Clear chat
+          </button>
+        </div>
+      )}
+
+      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 pb-6 pt-5 sm:px-6">
+          {loadingMessages ? (
+            <SkeletonMessages />
+          ) : !hasMessages ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
+              <div className="relative mb-6">
+                <div className="glow-orb absolute inset-0 rounded-[24px] opacity-50 blur-2xl" />
+                <div className="glow-orb relative flex h-16 w-16 animate-floaty items-center justify-center rounded-[22px] text-white shadow-glow">
+                  <Sparkles size={28} strokeWidth={2.1} />
+                </div>
+              </div>
+              <p className="text-[10.5px] font-semibold uppercase tracking-[0.24em] text-brand-300/75">
+                Your local AI tracker
+              </p>
+              <h2 className="mt-2.5 font-display text-[26px] font-semibold tracking-tight text-white sm:text-[32px]">
+                What are we watching next?
+              </h2>
+              <p className="mt-3 max-w-xl text-[13.5px] leading-relaxed text-slate-400">
+                Ask about your list, air dates or rankings, or just tell Tracker to update your progress in
+                plain English. It runs locally on{' '}
+                <span className="font-medium text-slate-200">{currentModel}</span>.
+              </p>
+
+              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {SUGGESTIONS.map((suggestion) => {
+                  const Icon = suggestion.icon
+                  return (
+                    <button
+                      key={suggestion.title}
+                      type="button"
+                      onClick={() => sendMessage(suggestion.prompt)}
+                      disabled={streaming}
+                      className="group flex items-center gap-3 rounded-2xl border border-white/[0.065] bg-white/[0.028] px-3.5 py-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400/25 hover:bg-white/[0.055] disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.07] bg-white/[0.04] text-slate-300 transition-colors group-hover:border-brand-400/25 group-hover:bg-brand-500/15 group-hover:text-brand-200">
+                        <Icon size={16} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] font-medium text-slate-100">
+                          {suggestion.title}
+                        </span>
+                        <span className="mt-0.5 block truncate text-[11.5px] text-slate-500">
+                          {suggestion.desc}
+                        </span>
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+              <p className="mt-6 text-[11px] text-slate-600">
+                Tool-powered: Tracker checks your SQLite list and AniList before answering factual questions.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-7 pb-2">
+              {messages.map((message) =>
+                message.role === 'user' ? (
+                  <div key={message.id} className="flex animate-fade-in justify-end">
+                    <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-white/[0.06] bg-[#1c202c] px-4 py-3 text-[14.5px] leading-relaxed text-slate-100 shadow-sm sm:max-w-[80%]">
+                      {message.content}
+                    </div>
+                  </div>
+                ) : (
+                  <AssistantMessage key={message.id} message={message} />
+                ),
+              )}
+
+              {streaming && (
+                <div className="flex animate-fade-in gap-3 sm:gap-3.5">
+                  <div className="glow-orb mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
+                    <Sparkles size={14} strokeWidth={2.2} />
+                  </div>
+                  <div className="min-w-0 flex-1 pt-0.5">
+                    {live.tools.length > 0 && (
+                      <div className="mb-2.5 flex flex-wrap gap-1.5">
+                        {live.tools.map((tool) => (
+                          <ToolBadge key={tool.id} tool={tool} />
+                        ))}
+                      </div>
+                    )}
+                    {live.content ? (
+                      <>
+                        <Markdown>{live.content}</Markdown>
+                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-blink rounded-full bg-brand-300 align-text-bottom" />
+                      </>
+                    ) : (
+                      <div className="pt-1">
+                        <LiveStatus tools={live.tools} />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="shrink-0 px-3 pb-3 sm:px-4 sm:pb-4 lg:px-8 lg:pb-6">
+        <div className="mx-auto max-w-3xl">
+          {loadError && (
+            <div
+              role="alert"
+              className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/20 bg-amber-400/[0.06] px-4 py-2.5 text-[12.5px] text-amber-100"
+            >
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={() => reloadMessages()}
+                className="shrink-0 rounded-lg border border-amber-300/20 bg-amber-300/10 px-2.5 py-1 text-[11px] font-medium hover:bg-amber-300/20"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mb-2.5 flex items-start gap-2.5 rounded-2xl border border-rose-400/25 bg-rose-500/[0.085] px-3.5 py-3 text-[12.5px] leading-relaxed text-rose-50"
+            >
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+              <div className="min-w-0 flex-1">{error}</div>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                className="-mr-1 -mt-0.5 shrink-0 rounded-lg p-1 text-rose-300/70 transition-colors hover:bg-white/[0.07] hover:text-white"
+                aria-label="Dismiss error"
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          <div className="rounded-[24px] border border-white/[0.095] bg-[#131620]/95 shadow-float backdrop-blur-xl transition-colors focus-within:border-brand-400/40">
+            <div className="flex items-end gap-1.5">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                value={input}
+                onChange={(event) => setInput(event.target.value)}
+                onKeyDown={handleKeyDown}
+                placeholder="Message Tracker…"
+                aria-label="Message Tracker"
+                autoFocus
+                className="composer-textarea max-h-[168px] min-h-[50px] flex-1 resize-none bg-transparent px-4 pb-2 pt-3.5 text-[14.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 sm:px-5"
+              />
+              <div className="p-2">
+                {streaming ? (
+                  <button
+                    type="button"
+                    onClick={stopGeneration}
+                    aria-label="Stop generating"
+                    title="Stop generating"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-ink-950 shadow-sm transition-all hover:bg-slate-200 active:scale-95"
+                  >
+                    <Square size={13} fill="currentColor" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => sendMessage()}
+                    disabled={!input.trim()}
+                    aria-label="Send message"
+                    title="Send message (Enter)"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-400 to-brand-600 text-white shadow-[0_8px_24px_-8px_rgba(139,124,246,0.95)] transition-all hover:from-brand-300 hover:to-brand-500 active:scale-95 disabled:cursor-not-allowed disabled:from-white/10 disabled:to-white/10 disabled:text-slate-600 disabled:shadow-none"
+                  >
+                    <Send size={16} />
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-4 pb-2.5 text-[10.5px] text-slate-600 sm:px-5">
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="inline-flex min-w-0 items-center gap-1.5 truncate transition-colors hover:text-slate-400"
+                title="Engine settings"
+              >
+                <Cpu size={11} className="shrink-0" />
+                <span className="truncate">{currentModel}</span>
+                {settings?.num_ctx && (
+                  <span className="shrink-0 text-slate-700">· {Math.round(settings.num_ctx / 1024)}K ctx</span>
+                )}
+              </button>
+              <span className="hidden shrink-0 sm:inline">Enter to send · Shift+Enter for a new line</span>
+            </div>
+          </div>
+          <p className="mt-2 hidden text-center text-[10.5px] text-slate-600 sm:block">
+            Local models can make mistakes — Tracker verifies list and AniList facts with tools first.
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}

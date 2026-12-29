@@ -1,0 +1,490 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  CheckCircle2,
+  Cpu,
+  DatabaseBackup,
+  Download,
+  HardDriveDownload,
+  Loader2,
+  RefreshCw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  X,
+} from 'lucide-react'
+import { api } from '../api'
+import { cn } from '../lib/format'
+
+const MIN_CTX = 2048
+const MAX_CTX = 65536
+const CTX_STEP = 1024
+const KEEP_ALIVE_RE = /^(?:-?\d+(?:\.\d+)?|(?:-?\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+)$/
+
+const CTX_PRESETS = [
+  { value: 8192, label: '8K' },
+  { value: 8192 * 2, label: '16K' },
+  { value: 32768, label: '32K' },
+  { value: 65536, label: '64K' },
+]
+
+const KEEP_ALIVE_PRESETS = [
+  { value: '5m', label: '5 min' },
+  { value: '30m', label: '30 min' },
+  { value: '1h', label: '1 hour' },
+  { value: '-1', label: 'Forever' },
+]
+
+function formatCtx(value) {
+  const num = Number(value) || 0
+  if (num >= 1024) {
+    const k = num / 1024
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}K`
+  }
+  return String(num)
+}
+
+export default function SettingsModal({
+  open,
+  onClose,
+  settings,
+  onSettingsUpdated,
+  onDataChanged,
+  notify,
+  ollamaOnline,
+  activeModel,
+}) {
+  const [numCtx, setNumCtx] = useState(settings?.num_ctx ?? 32768)
+  const [keepAlive, setKeepAlive] = useState(settings?.keep_alive ?? '5m')
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState(null)
+  const [syncing, setSyncing] = useState(false)
+  const [syncError, setSyncError] = useState(null)
+  const [syncResult, setSyncResult] = useState(null)
+  const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState(null)
+  const panelRef = useRef(null)
+
+  useEffect(() => {
+    if (!open) return
+    setNumCtx(Number(settings?.num_ctx ?? 32768))
+    setKeepAlive(settings?.keep_alive ?? '5m')
+    setSaveError(null)
+    setSyncError(null)
+    setExportError(null)
+  }, [open, settings?.num_ctx, settings?.keep_alive])
+
+  useEffect(() => {
+    if (!open) return undefined
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onClose?.()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [open, onClose])
+
+  useEffect(() => {
+    if (open) {
+      setSyncResult(null)
+      panelRef.current?.focus()
+    }
+  }, [open])
+
+  const keepAliveTrimmed = keepAlive.trim()
+  const keepAliveValid = KEEP_ALIVE_RE.test(keepAliveTrimmed)
+  const numCtxValid = Number.isFinite(numCtx) && numCtx >= MIN_CTX && numCtx <= MAX_CTX
+
+  const dirty = useMemo(() => {
+    if (!settings) return false
+    return Number(settings.num_ctx) !== Number(numCtx) || String(settings.keep_alive) !== keepAliveTrimmed
+  }, [settings, numCtx, keepAliveTrimmed])
+
+  if (!open) return null
+
+  const handleSave = async () => {
+    if (saving) return
+    if (!keepAliveValid) {
+      setSaveError('keep_alive should look like 5m, 30m, 1h30m, -1, or a number of seconds.')
+      return
+    }
+    if (!numCtxValid) {
+      setSaveError(`num_ctx must be between ${MIN_CTX} and ${MAX_CTX}.`)
+      return
+    }
+    setSaving(true)
+    setSaveError(null)
+    try {
+      const updated = await api.updateSettings({
+        num_ctx: Math.round(Number(numCtx)),
+        keep_alive: keepAliveTrimmed,
+      })
+      onSettingsUpdated?.(updated)
+      notify?.('Engine settings saved. New chats and recommendations will use them.', 'success')
+    } catch (err) {
+      setSaveError(err?.message || 'Could not save settings.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleSync = async () => {
+    if (syncing) return
+    setSyncing(true)
+    setSyncError(null)
+    setSyncResult(null)
+    try {
+      const result = await api.syncAniList()
+      setSyncResult(result)
+      notify?.(result.message || 'AniList data refreshed.', result.failed > 0 && result.updated === 0 ? 'error' : 'success')
+      onDataChanged?.()
+    } catch (err) {
+      setSyncError(err?.message || 'Could not refresh AniList data. Check your internet connection and try again.')
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  const handleExport = async () => {
+    if (exporting) return
+    setExporting(true)
+    setExportError(null)
+    try {
+      const { blob, filename } = await api.exportData()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = filename || 'anime-tracker-backup.json'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 4000)
+      notify?.(`Backup exported as ${filename}`, 'success')
+    } catch (err) {
+      setExportError(err?.message || 'Could not export your backup.')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  const handleKeepAliveInput = (value) => {
+    setKeepAlive(value)
+    setSaveError(null)
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-[75] flex items-end justify-center overflow-y-auto bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose?.()
+      }}
+    >
+      <div
+        ref={panelRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="settings-title"
+        className="relative my-0 w-full max-w-2xl animate-fade-up rounded-t-3xl border border-white/[0.1] bg-[#10131b] shadow-float outline-none sm:my-auto sm:rounded-3xl"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-brand-200">
+              <SlidersHorizontal size={17} />
+            </span>
+            <div className="min-w-0">
+              <h2 id="settings-title" className="font-display text-[16px] font-semibold tracking-tight text-white">
+                Settings &amp; Sync
+              </h2>
+              <p className="mt-0.5 truncate text-[11.5px] text-slate-500">
+                Engine controls, AniList metadata and backups
+              </p>
+            </div>
+          </div>
+          <button type="button" onClick={onClose} className="icon-btn" aria-label="Close settings">
+            <X size={17} />
+          </button>
+        </div>
+
+        <div className="max-h-[calc(100vh-88px)] space-y-5 overflow-y-auto p-5 sm:max-h-[calc(100vh-160px)] sm:p-6">
+          {/* Engine / context window */}
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5">
+                <Cpu size={16} className="mt-0.5 shrink-0 text-brand-300" />
+                <div>
+                  <h3 className="text-[13.5px] font-medium text-slate-100">Local model engine</h3>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
+                    Sent as <code className="font-mono text-[10.5px] text-slate-400">options.num_ctx</code> and{' '}
+                    <code className="font-mono text-[10.5px] text-slate-400">keep_alive</code> on every Ollama call.
+                  </p>
+                </div>
+              </div>
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-[10.5px] font-medium',
+                  ollamaOnline
+                    ? 'border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-300'
+                    : 'border-white/[0.08] bg-white/[0.03] text-slate-400',
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    ollamaOnline ? 'bg-emerald-400' : 'bg-slate-600',
+                  )}
+                />
+                {ollamaOnline ? 'Ollama online' : 'Ollama offline'}
+              </span>
+            </div>
+
+            {activeModel && (
+              <div className="mt-3 rounded-xl border border-white/[0.06] bg-black/15 px-3 py-2 text-[11.5px] text-slate-400">
+                Active model: <span className="font-medium text-slate-200">{activeModel}</span>
+              </div>
+            )}
+
+            <div className="mt-5">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <label htmlFor="num-ctx-range" className="block text-[12px] font-medium text-slate-200">
+                    Context window <span className="text-slate-500">(num_ctx)</span>
+                  </label>
+                  <p className="mt-0.5 text-[11px] text-slate-500">
+                    Bigger keeps more chat history in mind, but uses more VRAM. Max 64K.
+                  </p>
+                </div>
+                <div className="rounded-lg border border-brand-400/25 bg-brand-500/10 px-2.5 py-1 font-mono text-[12.5px] font-semibold text-brand-100">
+                  {formatCtx(numCtx)} <span className="font-sans text-[10.5px] font-normal text-brand-300/80">tokens</span>
+                </div>
+              </div>
+
+              <input
+                id="num-ctx-range"
+                type="range"
+                min={MIN_CTX}
+                max={MAX_CTX}
+                step={CTX_STEP}
+                value={numCtxValid ? numCtx : 32768}
+                onChange={(event) => {
+                  setNumCtx(Number(event.target.value))
+                  setSaveError(null)
+                }}
+                className="range-brand mt-4 w-full"
+                style={{
+                  background: `linear-gradient(to right, #8b7cf6 0%, #8b7cf6 ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(255,255,255,0.09) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(255,255,255,0.09) 100%)`,
+                }}
+                aria-valuetext={`${numCtx} tokens`}
+              />
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10.5px] tabular-nums text-slate-600">
+                  {MIN_CTX.toLocaleString()} min
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {CTX_PRESETS.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => {
+                        setNumCtx(preset.value)
+                        setSaveError(null)
+                      }}
+                      className={cn(
+                        'rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        Number(numCtx) === preset.value
+                          ? 'border-brand-400/35 bg-brand-500/15 text-brand-100'
+                          : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200',
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10.5px] tabular-nums text-slate-600">
+                  {MAX_CTX.toLocaleString()} max
+                </span>
+              </div>
+            </div>
+
+            <div className="mt-5">
+              <label htmlFor="keep-alive-input" className="block text-[12px] font-medium text-slate-200">
+                Keep model loaded <span className="text-slate-500">(keep_alive)</span>
+              </label>
+              <p className="mt-0.5 text-[11px] text-slate-500">
+                How long Ollama keeps the model in VRAM after a request. Use −1 or Forever to never auto-unload.
+              </p>
+              <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
+                <input
+                  id="keep-alive-input"
+                  type="text"
+                  value={keepAlive}
+                  onChange={(event) => handleKeepAliveInput(event.target.value)}
+                  placeholder="5m"
+                  spellCheck={false}
+                  className={cn(
+                    'field h-10 w-full font-mono text-[13px] sm:w-36',
+                    !keepAliveValid && 'border-rose-400/50 focus:border-rose-400/70',
+                  )}
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {KEEP_ALIVE_PRESETS.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => handleKeepAliveInput(preset.value)}
+                      className={cn(
+                        'rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors',
+                        keepAliveTrimmed === preset.value
+                          ? 'border-brand-400/35 bg-brand-500/15 text-brand-100'
+                          : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200',
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {!keepAliveValid && (
+                <p className="mt-2 text-[11px] text-rose-300">
+                  Use values like 5m, 30m, 1h30m, −1, or a number of seconds.
+                </p>
+              )}
+            </div>
+
+            {saveError && (
+              <div
+                role="alert"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-100"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                {saveError}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+              {dirty && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNumCtx(Number(settings?.num_ctx ?? 32768))
+                    setKeepAlive(String(settings?.keep_alive ?? '5m'))
+                    setSaveError(null)
+                  }}
+                  disabled={saving}
+                  className="btn-ghost h-9 px-3.5 text-[12px]"
+                >
+                  Reset
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleSave}
+                disabled={saving || !dirty || !keepAliveValid || !numCtxValid}
+                className="btn-primary h-9 px-4 text-[12.5px]"
+              >
+                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                {dirty ? 'Save engine settings' : 'Saved'}
+              </button>
+            </div>
+          </section>
+
+          {/* AniList */}
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <RefreshCw size={16} className="mt-0.5 shrink-0 text-sky-300" />
+                <div>
+                  <h3 className="text-[13.5px] font-medium text-slate-100">AniList data</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                    Re-fetch cover art, release status, episode/chapter counts and air times for every title linked
+                    to AniList. Your ranks, progress and notes are never touched.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSync}
+                disabled={syncing}
+                className="btn-ghost h-10 shrink-0 px-4 text-[12.5px]"
+              >
+                {syncing ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                {syncing ? 'Refreshing…' : 'Refresh AniList Data'}
+              </button>
+            </div>
+
+            {syncError && (
+              <div
+                role="alert"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                {syncError}
+              </div>
+            )}
+            {syncResult && (
+              <div className="mt-3.5 flex items-start gap-2 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.07] px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-100">
+                <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300" />
+                <span>
+                  {syncResult.message}
+                  {syncResult.total > 0 && (
+                    <span className="mt-0.5 block text-[11px] text-emerald-200/70">
+                      {syncResult.updated} updated · {syncResult.failed} failed · {syncResult.total} linked total
+                    </span>
+                  )}
+                </span>
+              </div>
+            )}
+          </section>
+
+          {/* Backup */}
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <DatabaseBackup size={16} className="mt-0.5 shrink-0 text-emerald-300" />
+                <div>
+                  <h3 className="text-[13.5px] font-medium text-slate-100">Backup &amp; export</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                    Download a portable JSON snapshot of your ranked list, notes, chat history, cached
+                    recommendations and settings. Nothing is uploaded anywhere.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleExport}
+                disabled={exporting}
+                className="btn-soft h-10 shrink-0 px-4 text-[12.5px]"
+              >
+                {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
+                {exporting ? 'Preparing…' : 'Export JSON backup'}
+              </button>
+            </div>
+            {exportError && (
+              <div
+                role="alert"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                {exportError}
+              </div>
+            )}
+            <div className="mt-4 flex items-start gap-2 rounded-xl border border-white/[0.055] bg-black/15 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-500">
+              <HardDriveDownload size={13} className="mt-0.5 shrink-0 text-slate-500" />
+              <span>
+                Your live database is <code className="font-mono text-[10.5px] text-slate-400">tracker.db</code> in
+                the project folder. The JSON export is perfect for safekeeping or moving to another PC.
+              </span>
+            </div>
+          </section>
+
+          <div className="flex items-start gap-2 px-1 text-[11px] leading-relaxed text-slate-600">
+            <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-400/70" />
+            <span>
+              Local-first by design: chat, rankings and notes are stored on this PC. Only AniList cover images,
+              metadata queries and (optionally) your GitHub backup leave the machine.
+            </span>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
