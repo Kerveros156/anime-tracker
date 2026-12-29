@@ -120,6 +120,9 @@ Copy `.env.example` to `.env` and edit any value:
   the same backup manually at any time by double-clicking **`backup.bat`** — or `./backup.sh`
   on macOS/Linux — or with `node scripts/github-backup.mjs`.
 
+To check that your latest changes reached GitHub, open the repository in a browser or run
+`git log --oneline -3` / `git status` in this folder.
+
 ### What is (and isn't) uploaded
 
 | Backed up to GitHub | Never uploaded |
