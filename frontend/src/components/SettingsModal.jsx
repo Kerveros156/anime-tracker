@@ -8,6 +8,7 @@ import {
   Download,
   HardDriveDownload,
   Heart,
+  Layers,
   Loader2,
   Palette,
   RefreshCw,
@@ -37,6 +38,21 @@ const KEEP_ALIVE_PRESETS = [
   { value: '30m', label: '30 min' },
   { value: '1h', label: '1 hour' },
   { value: '-1', label: 'Forever' },
+]
+
+const LIST_OPTIONS = [
+  {
+    key: 'romance_category',
+    label: 'Treat romance as a separate category',
+    description: 'Adds a Romance filter for anime and manga with the Romance genre. Those titles share a Romance ranking. All other titles share the General ranking.',
+    icon: Heart,
+  },
+  {
+    key: 'separate_media_rankings',
+    label: 'Rank Anime and Manga separately',
+    description: 'When Romance is a separate category, split General into Anime and Manga rankings. Anime, Manga, and Romance each start at #1.',
+    icon: Layers,
+  },
 ]
 
 function formatCtx(value) {
@@ -132,8 +148,8 @@ export default function SettingsModal({
   const [keepAlive, setKeepAlive] = useState(settings?.keep_alive ?? '5m')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState(null)
-  const [romanceSaving, setRomanceSaving] = useState(false)
-  const [romanceError, setRomanceError] = useState(null)
+  const [listSettingSaving, setListSettingSaving] = useState(null)
+  const [listSettingError, setListSettingError] = useState(null)
   const [syncing, setSyncing] = useState(false)
   const [syncError, setSyncError] = useState(null)
   const [syncResult, setSyncResult] = useState(null)
@@ -146,7 +162,7 @@ export default function SettingsModal({
     setNumCtx(Number(settings?.num_ctx ?? 32768))
     setKeepAlive(settings?.keep_alive ?? '5m')
     setSaveError(null)
-    setRomanceError(null)
+    setListSettingError(null)
     setSyncError(null)
     setExportError(null)
   }, [open, settings?.num_ctx, settings?.keep_alive])
@@ -206,25 +222,19 @@ export default function SettingsModal({
     }
   }
 
-  const handleRomanceToggle = async () => {
-    if (romanceSaving) return
-    const next = !Boolean(settings?.romance_category)
-    setRomanceSaving(true)
-    setRomanceError(null)
+  const handleListSettingToggle = async (key) => {
+    if (listSettingSaving) return
+    const next = !Boolean(settings?.[key])
+    setListSettingSaving(key)
+    setListSettingError(null)
     try {
-      const updated = await api.updateSettings({ romance_category: next })
+      const updated = await api.updateSettings({ [key]: next })
       onSettingsUpdated?.(updated)
       onDataChanged?.()
-      notify?.(
-        next
-          ? 'Romance split on. Rankings are now two separate lists: Romance and Non-Romance.'
-          : 'Romance split off. Rankings are back to one combined list.',
-        'success',
-      )
     } catch (err) {
-      setRomanceError(err?.message || 'Could not update the Romance split setting.')
+      setListSettingError(err?.message || 'Could not save your list settings.')
     } finally {
-      setRomanceSaving(false)
+      setListSettingSaving(null)
     }
   }
 
@@ -357,61 +367,51 @@ export default function SettingsModal({
             </div>
           </section>
 
-          {/* Ranking split */}
           <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-              <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-rose-700/20 bg-rose-500/10 text-rose-800">
-                  <Heart size={16} />
-                </span>
-                <div>
-                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Rankings</h3>
-                  <p className="mt-0.5 max-w-lg text-[11.5px] leading-relaxed text-ink-500">
-                    <span className="font-semibold text-ink-700">Treat romance as a separate category.</span>{' '}
-                    On: two independent rankings — <strong className="font-semibold text-ink-700">Romance</strong>{' '}
-                    (romance anime and manga) and{' '}
-                    <strong className="font-semibold text-ink-700">Non-Romance</strong> (all other anime and manga).
-                    Each list is numbered from #1 and they are never compared. Off: one combined ranking across
-                    everything. Applies to My List, Status, search and the AI assistant.
-                  </p>
-                </div>
-              </div>
-              <div className="flex shrink-0 items-center gap-2.5 sm:flex-col sm:items-end">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={Boolean(settings?.romance_category)}
-                  aria-label="Treat romance as a separate category"
-                  disabled={romanceSaving || !settings}
-                  onClick={handleRomanceToggle}
-                  className={cn(
-                    'relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border-[1.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-60',
-                    settings?.romance_category
-                      ? 'border-rose-700/40 bg-rose-600'
-                      : 'border-ink/25 bg-paper-200',
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'absolute left-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-ink/20 bg-paper-50 shadow-xs transition-transform',
-                      settings?.romance_category ? 'translate-x-6' : 'translate-x-0',
-                    )}
-                  >
-                    {romanceSaving && <Loader2 size={12} className="animate-spin text-ink-600" />}
-                  </span>
-                </button>
-                <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-500">
-                  {settings?.romance_category ? 'Separate lists on' : 'Combined ranking'}
-                </span>
-              </div>
+            <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Rankings</h3>
+            <div className="mt-1 divide-y divide-ink/15">
+              {LIST_OPTIONS.map(({ key, label, description, icon: Icon }) => {
+                const enabled = Boolean(settings?.[key])
+                const requiresRomance = key === 'separate_media_rankings' && !settings?.romance_category
+                return (
+                  <div key={key} className="flex items-start gap-2.5 py-3 last:pb-0 sm:gap-3.5">
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-brand-600/25 bg-brand-50 text-brand-700">
+                      <Icon size={16} aria-hidden="true" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-semibold text-ink">{label}</div>
+                      <p className="mt-0.5 max-w-lg text-[11.5px] leading-relaxed text-ink-500">{description}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enabled}
+                      aria-label={label}
+                      disabled={Boolean(listSettingSaving) || !settings || requiresRomance}
+                      onClick={() => handleListSettingToggle(key)}
+                      className={cn(
+                        'relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border-[1.5px] transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+                        enabled ? 'border-brand-700/40 bg-brand-600' : 'border-ink/25 bg-paper-200',
+                      )}
+                    >
+                      <span className={cn(
+                        'absolute left-0.5 flex h-6 w-6 items-center justify-center rounded-full border border-ink/20 bg-paper-50 shadow-xs transition-transform',
+                        enabled ? 'translate-x-6' : 'translate-x-0',
+                      )}>
+                        {listSettingSaving === key && <Loader2 size={12} className="animate-spin text-ink-600" />}
+                      </span>
+                    </button>
+                  </div>
+                )
+              })}
             </div>
-            {romanceError && (
+            {listSettingError && (
               <div
                 role="alert"
                 className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
               >
                 <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
-                {romanceError}
+                {listSettingError}
               </div>
             )}
           </section>

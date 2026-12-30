@@ -112,6 +112,7 @@ def test_onboarding_complete_saves_choice_and_flag(client, monkeypatch):
         "keep_alive": "5m",
         "ui_theme": "editorial",
         "romance_category": False,
+        "separate_media_rankings": False,
     }
     catalog = client.get("/api/models/catalog").json()
     assert catalog["onboarding_complete"] is True

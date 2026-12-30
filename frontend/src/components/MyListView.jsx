@@ -15,7 +15,6 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import {
-  categoryClass,
   categoryLabel,
   clampInt,
   cn,
@@ -29,6 +28,7 @@ import {
   statusLabel,
   unitsSummary,
 } from '../lib/format'
+import { countListCategories, matchesListFilter, MEDIA_FILTERS, ROMANCE_FILTERS } from '../lib/listCategories'
 import Cover from './Cover'
 import EntryDetailModal from './EntryDetailModal'
 
@@ -119,7 +119,7 @@ function RankControl({ entry, maxRank, disabled, onSave }) {
       aria-label={`Rank ${entry.rank_position}. Click to edit.`}
       className="flex h-10 w-12 shrink-0 items-center justify-center rounded-lg font-display text-[21px] font-extrabold tabular-nums leading-none text-ink-500 transition-colors hover:bg-paper-200 hover:text-brand-600 disabled:opacity-50"
     >
-      {entry.rank_position}.
+      #{entry.rank_position}
     </button>
   )
 }
@@ -143,21 +143,6 @@ function ListSkeleton() {
       ))}
     </div>
   )
-}
-
-const SEARCH_TYPES = [
-  ['ALL', 'All'],
-  ['ANIME', 'Anime'],
-  ['MANGA', 'Manga'],
-]
-
-const SPLIT_TYPES = [
-  ['NON_ROMANCE', 'Non-Romance'],
-  ['ROMANCE', 'Romance'],
-]
-
-function splitBucket(entry) {
-  return entry?.category === 'ROMANCE' ? 'ROMANCE' : 'NON_ROMANCE'
 }
 
 // Romance search queries anime and manga separately. Alternate them so neither
@@ -259,7 +244,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
   const [loadError, setLoadError] = useState(null)
   const [filter, setFilter] = useState('ALL')
 
-  const tabs = romanceMode ? SPLIT_TYPES : SEARCH_TYPES
+  const tabs = romanceMode ? ROMANCE_FILTERS : MEDIA_FILTERS
   const activeFilter = tabs.some(([value]) => value === filter) ? filter : tabs[0][0]
 
   const [query, setQuery] = useState('')
@@ -278,7 +263,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
   const [manualSaving, setManualSaving] = useState(false)
   const [manualError, setManualError] = useState(null)
 
-  const [detailEntry, setDetailEntry] = useState(null)
+  const [selectedEntry, setDetailEntry] = useState(null)
+  const detailEntry = selectedEntry && (entries.find((entry) => entry.id === selectedEntry.id) || selectedEntry)
   const [draggingId, setDraggingId] = useState(null)
   const [dragOverId, setDragOverId] = useState(null)
   const [savingRankId, setSavingRankId] = useState(null)
@@ -377,18 +363,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
           manga.status === 'fulfilled' && Array.isArray(manga.value.results) ? manga.value.results : [],
         )
       }
-      if (mode) {
-        const data = await api.searchAniList({
-          query: debouncedQuery,
-          excludeGenre: 'Romance',
-          perPage: 8,
-          signal: controller.signal,
-        })
-        return Array.isArray(data.results) ? data.results : []
-      }
       const data = await api.searchAniList({
         query: debouncedQuery,
         mediaType: typeKey === 'ALL' ? undefined : typeKey,
+        excludeGenre: mode && typeKey !== 'ALL' ? 'Romance' : undefined,
         perPage: 8,
         signal: controller.signal,
       })
@@ -460,24 +438,20 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
     return new Set(entries.filter((entry) => entry.anilist_id == null).map((entry) => entry.title.trim().toLowerCase()))
   }, [entries])
 
-  const counts = useMemo(() => {
-    if (romanceMode) {
-      return {
-        NON_ROMANCE: entries.filter((entry) => splitBucket(entry) === 'NON_ROMANCE').length,
-        ROMANCE: entries.filter((entry) => splitBucket(entry) === 'ROMANCE').length,
-      }
-    }
-    return {
-      ALL: entries.length,
-      ANIME: entries.filter((entry) => entry.media_type === 'ANIME').length,
-      MANGA: entries.filter((entry) => entry.media_type === 'MANGA').length,
-    }
-  }, [entries, romanceMode])
-
-  const filtered = useMemo(() => {
-    if (romanceMode) return entries.filter((entry) => splitBucket(entry) === activeFilter)
-    return entries.filter((entry) => activeFilter === 'ALL' || entry.media_type === activeFilter)
-  }, [entries, activeFilter, romanceMode])
+  const counts = useMemo(() => countListCategories(entries, romanceMode), [entries, romanceMode])
+  const filtered = useMemo(
+    () => entries
+      .filter((entry) => matchesListFilter(entry, activeFilter, romanceMode))
+      .sort((a, b) => (a.rank_position ?? Infinity) - (b.rank_position ?? Infinity)),
+    [entries, activeFilter, romanceMode],
+  )
+  const rankLists = romanceMode
+    ? ['NON_ROMANCE', 'ANIME', 'MANGA', 'ROMANCE'].map((category) => ({
+        category,
+        items: filtered.filter((entry) => entry.ranking_category === category),
+        size: entries.filter((entry) => entry.ranking_category === category).length,
+      })).filter(({ items }) => items.length > 0)
+    : [{ category: null, items: filtered, size: entries.length }]
 
   const refreshAll = () => onDataChanged?.()
 
@@ -501,7 +475,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
     try {
       const created = await api.addEntry({ anilist_id: result.anilist_id })
       const listSuffix =
-        romanceMode && created.category ? ` in ${categoryLabel(created.category)}` : ''
+        created.ranking_category ? ` in ${categoryLabel(created.ranking_category)}` : ''
       notify?.(`Added “${created.title}” at rank #${created.rank_position}${listSuffix}.`, 'success')
     } catch (err) {
       if (err?.code === 'duplicate_entry') {
@@ -551,7 +525,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
       if (genres.length > 0) payload.genres = genres
       const created = await api.addEntry(payload)
       const listSuffix =
-        romanceMode && created.category ? ` in ${categoryLabel(created.category)}` : ''
+        created.ranking_category ? ` in ${categoryLabel(created.ranking_category)}` : ''
       notify?.(
         `Added “${created.title}” manually at rank #${created.rank_position}${listSuffix}.`,
         'success',
@@ -569,9 +543,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
   const handleRankSave = async (entryId, requestedRank) => {
     const moving = entries.find((entry) => entry.id === entryId)
     if (!moving) return
-    const scopeId = splitBucket(moving)
     const ordered = [...entries]
-      .filter((entry) => !romanceMode || splitBucket(entry) === scopeId)
+      .filter((entry) => entry.ranking_category === moving.ranking_category)
       .sort((a, b) => (a.rank_position ?? 9999) - (b.rank_position ?? 9999))
     if (ordered.length === 0) return
     const targetRank = clampInt(requestedRank, 1, ordered.length)
@@ -613,6 +586,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
 
   const handleDragOver = (event, entry) => {
     if (dragIdRef.current == null) return
+    if (entries.find((item) => item.id === dragIdRef.current)?.ranking_category !== entry.ranking_category) return
     event.preventDefault()
     event.dataTransfer.dropEffect = 'move'
     if (dragOverId !== entry.id) setDragOverId(entry.id)
@@ -633,6 +607,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
       justDraggedRef.current = false
     }, 120)
     if (!sourceId || sourceId === targetEntry.id) return
+    if (entries.find((item) => item.id === sourceId)?.ranking_category !== targetEntry.ranking_category) return
     handleRankSave(sourceId, targetEntry.rank_position)
   }
 
@@ -652,6 +627,13 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
 
   const openManual = () => {
     setManualError(null)
+    if (!manualOpen) {
+      setManual((prev) => ({
+        ...prev,
+        media_type: activeFilter === 'ANIME' || activeFilter === 'MANGA' ? activeFilter : prev.media_type,
+        genres: activeFilter === 'ROMANCE' && !prev.genres.trim() ? 'Romance' : prev.genres,
+      }))
+    }
     setManualOpen((prev) => !prev)
   }
 
@@ -672,25 +654,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
             <h1 className="mt-2 font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
               My List
             </h1>
-            {romanceMode ? (
-              <p className="mt-2.5 max-w-2xl text-[13px] text-ink-600">
-                Two separate rankings —{' '}
-                <span className="font-semibold text-ink">Romance</span> and{' '}
-                <span className="font-semibold text-ink">Non-Romance</span>. Each list starts at #1 on its own, with
-                anime and manga combined inside each list. They are never compared across lists.
-              </p>
-            ) : (
-              <p className="mt-2.5 text-[13px] text-ink-600">
-                One definitive ranking — <span className="font-semibold text-ink">#1 is your favorite</span>. No
-                tiers, no ties.
-              </p>
-            )}
           </div>
           <div className="hidden items-center gap-2 rounded-lg border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-3 py-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-ink-600 sm:flex">
             <ListOrdered size={14} className="text-brand-600" />
-            {romanceMode
-              ? `${counts.ROMANCE} romance · ${counts.NON_ROMANCE} non-romance`
-              : `${entries.length} ranked ${entries.length === 1 ? 'title' : 'titles'}`}
+            {entries.length} {entries.length === 1 ? 'title' : 'titles'}
           </div>
         </div>
 
@@ -699,11 +666,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
             <div
               className="segmented"
               role="group"
-              aria-label={
-                romanceMode
-                  ? 'Filter list and search results by ranking list'
-                  : 'Filter list and search results by media type'
-              }
+              aria-label="Filter list and search results"
             >
               {tabs.map(([value, label]) => (
                 <button
@@ -757,18 +720,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
                     setSearchRetryKey((key) => key + 1)
                   }
                 }}
-                placeholder={
-                  romanceMode
-                    ? activeFilter === 'ROMANCE'
-                      ? 'Add romance anime or manga — search AniList…'
-                      : 'Add non-romance anime or manga — search AniList…'
-                    : 'Add anime or manga — search AniList…'
-                }
-                aria-label={
-                  romanceMode
-                    ? `Search AniList for ${categoryLabel(activeFilter).toLowerCase()} anime and manga`
-                    : 'Search AniList to add anime or manga'
-                }
+                placeholder={activeFilter === 'ALL'
+                  ? 'Search AniList to add anime or manga…'
+                  : `Search AniList for ${activeFilter.toLowerCase()} titles…`}
+                aria-label="Search AniList to add titles"
                 className="field h-11 pl-10 pr-10 text-[13.5px]"
               />
               {query && (
@@ -937,7 +892,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
                   {romanceMode && (
                     <p className="mt-1 text-[10.5px] text-ink-500">
                       The Romance split files titles by genre: include <strong>Romance</strong> for the Romance list,
-                      otherwise it goes to Non-Romance.
+                      otherwise it goes to General.
                     </p>
                   )}
                 </div>
@@ -969,16 +924,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
                 <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
                   {searchPending || searchLoading
                     ? 'Searching AniList…'
-                    : (() => {
-                        const scope = searchedMode
-                          ? searchedType === 'ROMANCE'
-                            ? 'romance '
-                            : 'non-romance '
-                          : searchedType === 'ALL'
-                            ? ''
-                            : `${searchedType.toLowerCase()} `
-                        return `AniList ${scope}results for “${searchedQuery || trimmedQuery}”`
-                      })()}
+                    : `AniList results for “${searchedQuery || trimmedQuery}”`}
                 </span>
                 {!searchPending && !searchLoading && !searchError && results.length > 0 && (
                   <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
@@ -1040,26 +986,12 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
               ) : (
                 <div className="rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-4 py-7 text-center">
                   <p className="text-[13px] font-medium text-ink-800">
-                    No{' '}
-                    {searchedMode
-                      ? searchedType === 'ROMANCE'
-                        ? 'romance titles'
-                        : 'non-romance titles'
-                      : searchedType === 'ANIME'
-                        ? 'anime'
-                        : searchedType === 'MANGA'
-                          ? 'manga'
-                          : 'titles'}{' '}
-                    found for “{searchedQuery || trimmedQuery}”.
+                    No results found for “{searchedQuery || trimmedQuery}”.
                   </p>
                   <p className="mt-1 text-[11.5px] text-ink-500">
-                    {searchedMode
-                      ? `Try the ${categoryLabel(
-                          searchedType === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE',
-                        )} tab, or a different title.`
-                      : searchedType !== 'ALL'
-                        ? 'Try switching the filter to All, or a different title.'
-                        : 'Try a shorter title, the romaji name, or add it manually.'}
+                    {searchedType !== 'ALL'
+                      ? 'Try switching the filter to All, or a different title.'
+                      : 'Try a shorter title, the romaji name, or add it manually.'}
                   </p>
                 </div>
               )}
@@ -1067,24 +999,11 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
           )}
         </div>
 
-        <div className="mb-3 mt-7 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="font-display text-[20px] font-extrabold tracking-tight text-ink">Ranked list</h2>
-            <p className="mt-0.5 text-[11.5px] text-ink-500">
-              Drag a row to reorder, or click a rank number to jump to an exact position.
-            </p>
-          </div>
-          {romanceMode ? (
-            <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
-              {categoryLabel(activeFilter)} ranking · {filtered.length} {filtered.length === 1 ? 'title' : 'titles'}
-            </div>
-          ) : (
-            activeFilter !== 'ALL' && (
-              <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
-                Showing {filtered.length} of {entries.length} · {mediaLabel(activeFilter).toLowerCase()} only
-              </div>
-            )
-          )}
+        <div className="mb-3 mt-7">
+          <h2 className="font-display text-[20px] font-extrabold tracking-tight text-ink">Rankings</h2>
+          <p className="mt-0.5 text-[11.5px] text-ink-500">
+            Drag a row to reorder, or click a rank number to jump to an exact position.
+          </p>
         </div>
 
         {loading ? (
@@ -1124,179 +1043,174 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
         ) : filtered.length === 0 ? (
           <div className="rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-5 py-10 text-center">
             <p className="text-[13px] text-ink-700">
-              No{' '}
-              {romanceMode
-                ? categoryLabel(activeFilter).toLowerCase()
-                : activeFilter === 'ANIME'
-                  ? 'anime'
-                  : 'manga'}{' '}
-              titles in your list yet.
+              No {activeFilter.toLowerCase()} titles in your list yet.
             </p>
-            {romanceMode ? (
-              <button
-                type="button"
-                onClick={() => handleSearchTypeChange(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')}
-                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
-              >
-                Show {categoryLabel(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')} list
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleSearchTypeChange('ALL')}
-                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
-              >
-                Show all {counts.ALL} titles
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => handleSearchTypeChange('ALL')}
+              className="btn-ghost mt-3 h-8 px-3 text-[12px]"
+            >
+              Show all {counts.ALL} titles
+            </button>
           </div>
         ) : (
-          <div className="space-y-2.5">
-            {filtered.map((entry) => {
-              const isDragging = draggingId === entry.id
-              const isDragOver = dragOverId === entry.id && draggingId !== entry.id
-              return (
-                <div
-                  key={entry.id}
-                  draggable={savingRankId == null}
-                  onDragStart={(event) => handleDragStart(event, entry)}
-                  onDragOver={(event) => handleDragOver(event, entry)}
-                  onDragLeave={(event) => handleDragLeave(event, entry)}
-                  onDrop={(event) => handleDrop(event, entry)}
-                  onDragEnd={handleDragEnd}
-                  onClick={() => handleRowClick(entry)}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      if (event.target === event.currentTarget) {
-                        event.preventDefault()
-                        handleRowClick(entry)
-                      }
-                    }
-                  }}
-                  className={cn(
-                    'group relative flex cursor-pointer items-center gap-2 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-2.5 py-2.5 shadow-card transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
-                    isDragging
-                      ? 'border-brand-600/40 opacity-40'
-                      : isDragOver
-                        ? 'border-brand-600 bg-brand-50 shadow-ink-lg'
-                        : 'hover:-translate-y-px hover:border-ink hover:shadow-ink',
-                    savingRankId === entry.id && 'animate-pulse-soft',
-                  )}
-                >
-                  <span
-                    title="Drag to reorder"
-                    className="flex h-9 w-4 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 transition-colors group-hover:text-ink-600 active:cursor-grabbing sm:w-5"
-                  >
-                    <GripVertical size={16} />
-                  </span>
-
-                  <RankControl
-                    entry={entry}
-                    maxRank={romanceMode ? filtered.length : entries.length}
-                    disabled={savingRankId != null}
-                    onSave={(nextRank) => handleRankSave(entry.id, nextRank)}
-                  />
-
-                  <Cover
-                    src={entry.cover_image}
-                    alt={entry.title}
-                    mediaType={entry.media_type}
-                    size="thumb"
-                    className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-frame sm:h-[78px] sm:w-[54px]"
-                    iconSize={18}
-                  />
-
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="line-clamp-1 text-[14px] font-semibold text-ink sm:text-[15.5px]">
-                        {entry.title}
-                      </h3>
-                      {entry.liked_notes && (
-                        <span title="Has liked notes" className="hidden shrink-0 text-emerald-700 sm:inline-flex">
-                          <ThumbsUp size={11} />
-                        </span>
+          <div className="space-y-6">
+            {rankLists.map(({ category, items, size }) => (
+              <section
+                key={category ?? 'combined'}
+                aria-label={category ? `${categoryLabel(category)} ranking` : 'Combined ranking'}
+                className="space-y-2.5"
+              >
+                {category && (
+                  <h3 className="font-display text-[17px] font-bold text-ink">{categoryLabel(category)} ranking</h3>
+                )}
+                {items.map((entry) => {
+                  const isDragging = draggingId === entry.id
+                  const isDragOver = dragOverId === entry.id && draggingId !== entry.id
+                  return (
+                    <div
+                      key={entry.id}
+                      draggable={savingRankId == null}
+                      onDragStart={(event) => handleDragStart(event, entry)}
+                      onDragOver={(event) => handleDragOver(event, entry)}
+                      onDragLeave={(event) => handleDragLeave(event, entry)}
+                      onDrop={(event) => handleDrop(event, entry)}
+                      onDragEnd={handleDragEnd}
+                      onClick={() => handleRowClick(entry)}
+                      role="button"
+                      tabIndex={0}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                          if (event.target === event.currentTarget) {
+                            event.preventDefault()
+                            handleRowClick(entry)
+                          }
+                        }
+                      }}
+                      className={cn(
+                        'group relative flex cursor-pointer items-center gap-2 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-2.5 py-2.5 shadow-card transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
+                        isDragging
+                          ? 'border-brand-600/40 opacity-40'
+                          : isDragOver
+                            ? 'border-brand-600 bg-brand-50 shadow-ink-lg'
+                            : 'hover:-translate-y-px hover:border-ink hover:shadow-ink',
+                        savingRankId === entry.id && 'animate-pulse-soft',
                       )}
-                      {entry.disliked_notes && (
-                        <span title="Has disliked notes" className="hidden shrink-0 text-rose-700 sm:inline-flex">
-                          <ThumbsDown size={11} />
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <span className={cn('chip px-2 py-0.5 text-[9.5px]', mediaClass(entry.media_type))}>
-                        {mediaLabel(entry.media_type)}
+                    >
+                      <span
+                        title="Drag to reorder"
+                        className="flex h-9 w-4 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 transition-colors group-hover:text-ink-600 active:cursor-grabbing sm:w-5"
+                      >
+                        <GripVertical size={16} />
                       </span>
-                      <span className={cn('chip px-2 py-0.5 text-[9.5px]', statusClass(entry.status))}>
-                        {statusLabel(entry.status)}
-                      </span>
-                      <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
-                        {progressLabel(entry)}
-                      </span>
-                      {entry.season_ids?.length > 1 && (
-                        <span
-                          title="Episode total and progress cover every linked season and movie in this series"
-                          className="chip border-brand-600/35 bg-brand-50 px-2 py-0.5 text-[9.5px] text-brand-800"
-                        >
-                          {groupLabel(entry.seasons, entry.season_ids.length)}
-                        </span>
-                      )}
-                      {entry.genres?.length > 0 && (
-                        <span className="hidden truncate text-[11px] text-ink-500 md:inline">
-                          {entry.genres.slice(0, 2).join(' · ')}
-                        </span>
-                      )}
-                    </div>
-                    {entry.seasons?.length > 1 && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season, movie and special completion">
-                        {entry.seasons.map((season, index) => {
-                          const unlocked = index === 0 || entry.seasons[index - 1]?.completed
-                          const isMovie = season.format === 'MOVIE'
-                          const isSpecial = season.format === 'SPECIAL'
-                          const kind = partKindLabel(season, index, entry.seasons)
-                          const seasonNumber =
-                            isMovie || isSpecial ? null : Number(kind.replace(/\D/g, '')) || index + 1
-                          return (
-                            <span
-                              key={season.anilist_id ?? index}
-                              title={`${kind}${season.title ? ` — ${season.title}` : ''}: ${
-                                season.completed
-                                  ? 'seen'
-                                  : `${season.progress ?? 0}/${season.episodes ?? '?'} episodes`
-                              }`}
-                              className={cn(
-                                'inline-flex h-4 min-w-4 items-center justify-center rounded border px-1 font-mono text-[9px] font-bold leading-none',
-                                season.completed
-                                  ? 'border-emerald-700/35 bg-emerald-600/15 text-emerald-800'
-                                  : unlocked
-                                    ? 'border-brand-600/35 bg-brand-50 text-brand-800'
-                                    : 'border-ink/15 bg-paper-100 text-ink-400',
-                              )}
-                            >
-                              {season.completed ? (
-                                <Check size={9} strokeWidth={3} />
-                              ) : isMovie ? (
-                                <Film size={8} strokeWidth={2.5} />
-                              ) : isSpecial ? (
-                                <span className="text-[7.5px] leading-none">SP</span>
-                              ) : (
-                                seasonNumber
-                              )}
+
+                      <RankControl
+                        entry={entry}
+                        maxRank={size}
+                        disabled={savingRankId != null}
+                        onSave={(nextRank) => handleRankSave(entry.id, nextRank)}
+                      />
+
+                      <Cover
+                        src={entry.cover_image}
+                        alt={entry.title}
+                        mediaType={entry.media_type}
+                        size="thumb"
+                        className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-frame sm:h-[78px] sm:w-[54px]"
+                        iconSize={18}
+                      />
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <h3 className="line-clamp-1 text-[14px] font-semibold text-ink sm:text-[15.5px]">
+                            {entry.title}
+                          </h3>
+                          {entry.liked_notes && (
+                            <span title="Has liked notes" className="hidden shrink-0 text-emerald-700 sm:inline-flex">
+                              <ThumbsUp size={11} />
                             </span>
-                          )
-                        })}
+                          )}
+                          {entry.disliked_notes && (
+                            <span title="Has disliked notes" className="hidden shrink-0 text-rose-700 sm:inline-flex">
+                              <ThumbsDown size={11} />
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className={cn('chip px-2 py-0.5 text-[9.5px]', mediaClass(entry.media_type))}>
+                            {mediaLabel(entry.media_type)}
+                          </span>
+                          <span className={cn('chip px-2 py-0.5 text-[9.5px]', statusClass(entry.status))}>
+                            {statusLabel(entry.status)}
+                          </span>
+                          <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
+                            {progressLabel(entry)}
+                          </span>
+                          {entry.season_ids?.length > 1 && (
+                            <span
+                              title="Episode total and progress cover every linked season and movie in this series"
+                              className="chip border-brand-600/35 bg-brand-50 px-2 py-0.5 text-[9.5px] text-brand-800"
+                            >
+                              {groupLabel(entry.seasons, entry.season_ids.length)}
+                            </span>
+                          )}
+                          {entry.genres?.length > 0 && (
+                            <span className="hidden truncate text-[11px] text-ink-500 md:inline">
+                              {entry.genres.slice(0, 2).join(' · ')}
+                            </span>
+                          )}
+                        </div>
+                        {entry.seasons?.length > 1 && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season, movie and special completion">
+                            {entry.seasons.map((season, index) => {
+                              const unlocked = index === 0 || entry.seasons[index - 1]?.completed
+                              const isMovie = season.format === 'MOVIE'
+                              const isSpecial = season.format === 'SPECIAL'
+                              const kind = partKindLabel(season, index, entry.seasons)
+                              const seasonNumber =
+                                isMovie || isSpecial ? null : Number(kind.replace(/\D/g, '')) || index + 1
+                              return (
+                                <span
+                                  key={season.anilist_id ?? index}
+                                  title={`${kind}${season.title ? ` — ${season.title}` : ''}: ${
+                                    season.completed
+                                      ? 'seen'
+                                      : `${season.progress ?? 0}/${season.episodes ?? '?'} episodes`
+                                  }`}
+                                  className={cn(
+                                    'inline-flex h-4 min-w-4 items-center justify-center rounded border px-1 font-mono text-[9px] font-bold leading-none',
+                                    season.completed
+                                      ? 'border-emerald-700/35 bg-emerald-600/15 text-emerald-800'
+                                      : unlocked
+                                        ? 'border-brand-600/35 bg-brand-50 text-brand-800'
+                                        : 'border-ink/15 bg-paper-100 text-ink-400',
+                                  )}
+                                >
+                                  {season.completed ? (
+                                    <Check size={9} strokeWidth={3} />
+                                  ) : isMovie ? (
+                                    <Film size={8} strokeWidth={2.5} />
+                                  ) : isSpecial ? (
+                                    <span className="text-[7.5px] leading-none">SP</span>
+                                  ) : (
+                                    seasonNumber
+                                  )}
+                                </span>
+                              )
+                            })}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  <ChevronRight
-                    size={17}
-                    className="shrink-0 text-ink-400 transition-all group-hover:translate-x-0.5 group-hover:text-brand-600"
-                  />
-                </div>
-              )
-            })}
+                      <ChevronRight
+                        size={17}
+                        className="shrink-0 text-ink-400 transition-all group-hover:translate-x-0.5 group-hover:text-brand-600"
+                      />
+                    </div>
+                  )
+                })}
+              </section>
+            ))}
           </div>
         )}
       </div>
@@ -1306,10 +1220,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
           entry={detailEntry}
           totalRanked={
             romanceMode
-              ? entries.filter((entry) => splitBucket(entry) === splitBucket(detailEntry)).length
+              ? entries.filter((entry) => entry.ranking_category === detailEntry.ranking_category).length
               : entries.length
           }
-          rankScope={romanceMode ? categoryLabel(splitBucket(detailEntry)) : null}
+          rankScope={categoryLabel(detailEntry.ranking_category)}
           onClose={() => setDetailEntry(null)}
           onSaved={refreshAll}
           onDeleted={refreshAll}

@@ -139,9 +139,9 @@ async def health() -> dict[str, Any]:
 async def stats() -> dict[str, Any]:
     all_entries = entries.list_entries()
     active = [entry for entry in all_entries if entries.is_active_entry(entry)]
-    categories = {category: 0 for category in entries.CATEGORY_ORDER}
+    categories = dict.fromkeys(entries.CATEGORY_ORDER, 0)
     for entry in all_entries:
-        category = entry.get("category") or entry["media_type"]
+        category = entry["ranking_category"] or entry["category"]
         categories[category] = categories.get(category, 0) + 1
     return {
         "entries": len(all_entries),
@@ -168,6 +168,8 @@ async def put_settings(payload: SettingsUpdate) -> dict[str, Any]:
         updated = write_settings(conn, current, updates)
         if bool(updated.get("romance_category")) != bool(current.get("romance_category")):
             entries.apply_romance_mode(conn, bool(updated.get("romance_category")))
+        elif updated["romance_category"] and updated["separate_media_rankings"] != current["separate_media_rankings"]:
+            entries.normalize_ranks(conn)
     return updated
 
 
@@ -175,7 +177,7 @@ async def put_settings(payload: SettingsUpdate) -> dict[str, Any]:
 async def export_data() -> JSONResponse:
     with read_session() as conn:
         settings = read_settings(conn)
-        romance_mode = entries.romance_category_enabled(conn)
+        options = entries.ranking_options(conn)
         raw_entries = conn.execute(
             "SELECT * FROM media_entries ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
         ).fetchall()
@@ -183,7 +185,7 @@ async def export_data() -> JSONResponse:
         raw_recs = conn.execute("SELECT * FROM recommendations_cache ORDER BY id ASC").fetchall()
         cache_count = conn.execute("SELECT COUNT(*) AS count FROM anilist_cache").fetchone()["count"]
 
-    export_entries = [entries.row_to_entry(row, romance_mode=romance_mode) for row in raw_entries]
+    export_entries = [entries.row_to_entry(row, **options) for row in raw_entries]
     export_messages = [chat._row_to_message(row) for row in raw_messages]
 
     export_recs: list[dict[str, Any]] = []

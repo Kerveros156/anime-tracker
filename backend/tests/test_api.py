@@ -46,6 +46,7 @@ def test_health_and_default_settings(client):
         "keep_alive": "5m",
         "ui_theme": "editorial",
         "romance_category": False,
+        "separate_media_rankings": False,
     }
 
     assert client.get("/api/stats").json() == {
@@ -70,6 +71,7 @@ def test_settings_update_and_validation(client):
         "keep_alive": "1h",
         "ui_theme": "classic",
         "romance_category": False,
+        "separate_media_rankings": False,
     }
     assert client.get("/api/settings").json()["num_ctx"] == 65536
 

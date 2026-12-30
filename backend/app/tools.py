@@ -184,13 +184,14 @@ def get_my_rankings(media_type: str | None = None, limit: int = 50) -> dict[str,
         parsed_limit = 50
     parsed_limit = max(1, min(parsed_limit, 200))
     with read_session() as conn:
-        romance_mode = entries_service.romance_category_enabled(conn)
+        options = entries_service.ranking_options(conn)
     ranked = entries_service.list_entries(type_filter)
     sliced = ranked[:parsed_limit]
     items = [
         {
             "rank_position": entry["rank_position"],
             "category": entry.get("category"),
+            "ranking_category": entry.get("ranking_category"),
             "title": entry["title"],
             "media_type": entry["media_type"],
             "status": entry["status"],
@@ -203,11 +204,13 @@ def get_my_rankings(media_type: str | None = None, limit: int = 50) -> dict[str,
         }
         for entry in sliced
     ]
-    if romance_mode:
+    if options["split_media"]:
+        rank_note = "Each of the Anime, Manga, and Romance rankings starts at #1. Use ranking_category to identify the list."
+    elif options["romance_mode"]:
         rank_note = (
             "rank_position 1 is the user's favorite. The Romance split is on: entries are ranked "
-            "in two independent lists, category ROMANCE (romance anime and manga) and category "
-            "NON_ROMANCE (everything else). Ranks are never compared across the two lists."
+            "in two independent lists: Romance (category ROMANCE) and General (category NON_ROMANCE). "
+            "Use the list names Romance and General when talking to the user."
         )
     else:
         rank_note = (
@@ -218,7 +221,7 @@ def get_my_rankings(media_type: str | None = None, limit: int = 50) -> dict[str,
         "total_ranked": len(ranked),
         "returned": len(items),
         "media_type_filter": type_filter or "ALL",
-        "romance_split": romance_mode,
+        "romance_split": options["romance_mode"],
         "entries": items,
         "note": rank_note,
     }
@@ -411,16 +414,17 @@ def set_rank(title: str, rank_position: int) -> dict[str, Any]:
             raise EntryError(f"'{title_text}' is not in the user's list, so it cannot be ranked. Add it first.")
         previous_rank = existing.get("rank_position")
         final_rank = entries_service.move_entry_to_rank(conn, existing["id"], target)
-        romance_mode = entries_service.romance_category_enabled(conn)
+        options = entries_service.ranking_options(conn)
         rows = conn.execute("SELECT * FROM media_entries").fetchall()
         items = [
-            entries_service.row_to_entry(row, romance_mode=romance_mode) for row in rows
+            entries_service.row_to_entry(row, **options) for row in rows
         ]
-        if romance_mode:
-            order = {name: index for index, name in enumerate(entries_service.CATEGORY_ORDER)}
+        if options["romance_mode"]:
+            categories = entries_service.MEDIA_RANKING_ORDER if options["split_media"] else entries_service.CATEGORY_ORDER
+            order = {name: index for index, name in enumerate(categories)}
             items.sort(
                 key=lambda item: (
-                    order.get(item.get("category"), len(order)),
+                    order[item["ranking_category"]],
                     item.get("rank_position") if item.get("rank_position") is not None else 10**9,
                     item.get("id") or 0,
                 )
@@ -439,24 +443,24 @@ def set_rank(title: str, rank_position: int) -> dict[str, Any]:
                 "title": item["title"],
                 "media_type": item["media_type"],
                 "category": item.get("category"),
+                "ranking_category": item.get("ranking_category"),
             }
             for item in items
         ]
     note = f"Moved '{existing['title']}' from rank #{previous_rank} to #{final_rank}."
     if target > final_rank:
         note += f" Requested rank #{target} was beyond the list, so it was placed last (#{final_rank})."
+    if options["split_media"]:
+        note += " Ranks are tracked separately for Anime, Manga, and Romance."
+    elif options["romance_mode"]:
+        note += " Ranks are tracked separately for the Romance and General lists."
     return {
         "title": existing["title"],
         "previous_rank": previous_rank,
         "new_rank": final_rank,
         "total_entries": len(rankings),
         "rankings": rankings,
-        "note": note
-        + (
-            " Ranks are tracked separately for the Romance and Non-Romance lists."
-            if romance_mode
-            else ""
-        ),
+        "note": note,
     }
 
 
@@ -494,7 +498,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn_schema(
         "get_my_rankings",
-        "Get the user's numbered ranking (rank_position 1 = favorite) with liked_notes and disliked_notes. When the Romance split is on there are two separate rankings: ROMANCE and NON_ROMANCE. Call this for favorites, top/bottom lists, ranking questions, or to understand their taste.",
+        "Get the user's numbered ranking (rank_position 1 = favorite) with liked_notes and disliked_notes. Use ranking_category to identify independent rankings when the Romance split is on. NON_ROMANCE is shown as General in the app. Call this for favorites, top/bottom lists, ranking questions, or to understand their taste.",
         {
             "media_type": {
                 "type": "string",

@@ -556,7 +556,9 @@ export default function App() {
           title={navItem.title}
           subtitle={
             tab === 'list' && settings?.romance_category
-              ? 'Romance and Non-Romance rankings'
+              ? settings.separate_media_rankings
+                ? 'Anime, Manga, and Romance rankings'
+                : 'General and Romance rankings'
               : navItem.subtitle
           }
           activeModel={currentModel}

@@ -20,6 +20,7 @@ class SettingsUpdate(BaseModel):
     keep_alive: str | None = Field(default=None, min_length=1, max_length=24)
     ui_theme: str | None = Field(default=None, min_length=1, max_length=32)
     romance_category: bool | None = None
+    separate_media_rankings: bool | None = None
 
     @field_validator("ui_theme")
     @classmethod

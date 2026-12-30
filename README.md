@@ -5,8 +5,8 @@ history and AI models stay on your machine — no accounts, no subscriptions, no
 
 - **Home (AI chat)** — talk to a local Ollama model that can read your list, search AniList,
   update progress/notes and change ranks through real tool calls.
-- **My List** — strict numbered ranking with drag-and-drop reordering, direct rank editing,
-  All / Anime / Manga filters, and a detail view for progress and notes.
+- **My List** — numbered rankings with drag-and-drop reordering, direct rank editing,
+  category filters, and a detail view for progress and notes.
 - **Status** — only active / unfinished titles, with `−` / `+` progress, direct episode or
   chapter input, and **Mark Completed**.
 - **Recommendations** — the model reads your rankings and notes, plans searches, pulls real
@@ -86,6 +86,13 @@ Saved models live in Ollama's own models folder and are shared with other Ollama
   Click a row to edit progress, completion, liked/disliked notes, or remove it.
 - **Rank** by dragging rows or clicking the rank number; every add lands at the bottom and
   drops into the strict 1..N order.
+- **Separate Romance** in *Settings → Rankings*. All shows your whole
+  collection under two independent rankings, **General** and **Romance**. The Romance
+  filter groups romance anime and manga, while Anime and Manga show their General titles.
+  The same category filters are available in Status and when searching to add titles.
+- **Split the General ranking** with **Rank Anime and Manga separately**. This option is
+  off by default. When enabled with the Romance category, Anime, Manga, and Romance each
+  have their own numbered ranking starting at #1.
 - **Track progress** in *Status*: `−` / `+`, type a number and press Enter, or
   **Mark Completed**. Titles marked completed that are still releasing stay visible in Status
   with a Completed badge until you unmark them.

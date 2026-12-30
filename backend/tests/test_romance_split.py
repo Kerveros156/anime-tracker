@@ -99,19 +99,51 @@ def test_existing_database_migrates_category_rank_column(tmp_path, monkeypatch):
     conn = sqlite3.connect(path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(media_entries)")}
-        assert {"category_rank", "season_ids", "seasons", "next_release"} <= columns
+        assert {"category_rank", "season_ids", "seasons", "next_release", "media_rank"} <= columns
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(media_entries)")}
         assert "idx_media_entries_category_rank" in indexes
         row = conn.execute(
-            "SELECT title, category_rank, rank_position FROM media_entries"
+            "SELECT title, category_rank, rank_position, media_rank FROM media_entries"
         ).fetchone()
-        assert row == ("Old Entry", None, 1)
+        assert row == ("Old Entry", None, 1, None)
         romance_setting = conn.execute(
             "SELECT value FROM settings WHERE key = 'romance_category'"
         ).fetchone()
         assert romance_setting == ("0",)
     finally:
         conn.close()
+
+
+def test_optional_media_rankings_keep_three_independent_numbered_lists(client):
+    add_manual(client, "Anime A")
+    add_manual(client, "Manga A", media_type="MANGA")
+    anime_b = add_manual(client, "Anime B")
+    add_manual(client, "Manga B", media_type="MANGA")
+    add_manual(client, "Romance Anime", genres=["Romance"])
+    add_manual(client, "Romance Manga", media_type="MANGA", genres=["Romance"])
+    set_split(client, True)
+    assert entries_by_title(client)["Anime B"]["rank_position"] == 3
+
+    client.put("/api/settings", json={"separate_media_rankings": True}).raise_for_status()
+    listed = client.get("/api/entries").json()
+    assert [(entry["ranking_category"], entry["rank_position"]) for entry in listed] == [
+        ("ANIME", 1), ("ANIME", 2), ("MANGA", 1), ("MANGA", 2), ("ROMANCE", 1), ("ROMANCE", 2)
+    ]
+
+    moved = client.patch(f"/api/entries/{anime_b['id']}", json={"rank_position": 1})
+    assert moved.status_code == 200
+    assert moved.json()["rank_position"] == 1
+    listed = entries_by_title(client)
+    assert listed["Anime A"]["rank_position"] == 2
+    assert listed["Manga B"]["rank_position"] == 2
+    assert listed["Romance Manga"]["rank_position"] == 2
+
+    client.put("/api/settings", json={"separate_media_rankings": False}).raise_for_status()
+    listed = entries_by_title(client)
+    assert [(entry["title"], entry["rank_position"]) for entry in listed.values()] == [
+        ("Anime B", 1), ("Manga A", 2), ("Anime A", 3), ("Manga B", 4),
+        ("Romance Anime", 1), ("Romance Manga", 2),
+    ]
 
 
 def test_split_default_off_uses_single_global_ranking(client):
@@ -327,7 +359,7 @@ def test_tools_respect_split_rankings(client):
         tools.execute_tool("set_rank", {"title": "Romance Manga", "rank_position": 1})
     )
     assert ranked["new_rank"] == 1
-    assert "Non-Romance" in ranked["note"]
+    assert "General" in ranked["note"]
     romance = client.get("/api/entries?media_type=ROMANCE").json()
     assert [(item["title"], item["rank_position"]) for item in romance] == [
         ("Romance Manga", 1),

@@ -50,7 +50,7 @@ def validate_ui_theme(value: Any) -> str:
     return text
 
 
-def validate_romance_category(value: Any) -> bool:
+def _validate_bool_setting(value: Any, key: str) -> bool:
     if isinstance(value, bool):
         return value
     if isinstance(value, (int, float)) and value in (0, 1):
@@ -60,14 +60,14 @@ def validate_romance_category(value: Any) -> bool:
         return True
     if text in ("0", "false", "no", "off", ""):
         return False
-    raise ValidationError("romance_category must be true or false.")
+    raise ValidationError(f"{key} must be true or false.")
 
 
-def _parse_bool_setting(value: Any, default: bool = False) -> bool:
+def _parse_bool_setting(raw: dict[str, str], key: str) -> bool:
     try:
-        return validate_romance_category(value)
+        return _validate_bool_setting(raw.get(key), key)
     except ValidationError:
-        return default
+        return False
 
 
 def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
@@ -106,7 +106,8 @@ def read_settings(conn: sqlite3.Connection) -> dict[str, Any]:
         "num_ctx": num_ctx,
         "keep_alive": str(keep_alive),
         "ui_theme": ui_theme,
-        "romance_category": _parse_bool_setting(raw.get("romance_category"), False),
+        "romance_category": _parse_bool_setting(raw, "romance_category"),
+        "separate_media_rankings": _parse_bool_setting(raw, "separate_media_rankings"),
     }
 
 
@@ -120,11 +121,11 @@ def write_settings(conn: sqlite3.Connection, current: dict[str, Any], updates: d
         merged["keep_alive"] = validate_keep_alive(updates["keep_alive"])
     if updates.get("ui_theme") is not None:
         merged["ui_theme"] = validate_ui_theme(updates["ui_theme"])
-    if updates.get("romance_category") is not None:
-        merged["romance_category"] = validate_romance_category(updates["romance_category"])
+    for key in ("romance_category", "separate_media_rankings"):
+        if updates.get(key) is not None:
+            merged[key] = _validate_bool_setting(updates[key], key)
 
-    for key in ("default_model", "num_ctx", "keep_alive", "ui_theme", "romance_category"):
-        value = merged[key]
+    for key, value in merged.items():
         if isinstance(value, bool):
             value = "1" if value else "0"
         conn.execute(

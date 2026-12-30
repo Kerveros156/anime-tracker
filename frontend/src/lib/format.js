@@ -25,7 +25,7 @@ export const MEDIA_META = {
 
 export const CATEGORY_META = {
   NON_ROMANCE: {
-    label: 'Non-Romance',
+    label: 'General',
     className: 'bg-ink/[0.06] text-ink-700 border border-ink/15',
   },
   ROMANCE: {
@@ -51,7 +51,7 @@ export function mediaClass(mediaType) {
 }
 
 export function categoryLabel(category) {
-  return CATEGORY_META[category]?.label || category || ''
+  return CATEGORY_META[category]?.label || MEDIA_META[category]?.label || category || ''
 }
 
 export function categoryClass(category) {

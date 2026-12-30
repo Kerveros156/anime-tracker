@@ -125,7 +125,7 @@ def _entry_line(entry: dict[str, Any], show_category: bool = False) -> str:
     total = entry.get("total_units")
     progress_text = f"{entry['progress']}/{total}" if total is not None else str(entry["progress"])
     genres = ", ".join(entry.get("genres") or []) or "none listed"
-    category = entry.get("category")
+    category = entry.get("ranking_category") or entry.get("category")
     prefix = f"[{category}] " if show_category and category else ""
     line = (
         f"{prefix}#{entry['rank_position']} {entry['title']} — {entry['media_type']}, {entry['status']}, "
@@ -161,28 +161,25 @@ def build_profile(entries: list[dict[str, Any]], romance_mode: bool = False) -> 
         lines.append("ALL TITLES ALREADY IN THEIR LIST (never recommend these):")
         lines.append(", ".join(entry["title"] for entry in entries[:120]))
     else:
-        # Two independent rankings: Romance and Non-Romance. Never compare
-        # ranks across them; present each list separately.
-        buckets = (
-            ("NON_ROMANCE", "NON-ROMANCE RANKING", [e for e in entries if e.get("category") != "ROMANCE"]),
-            ("ROMANCE", "ROMANCE RANKING", [e for e in entries if e.get("category") == "ROMANCE"]),
-        )
-        for _, heading, group in buckets:
-            if not group:
-                continue
+        headings = {"NON_ROMANCE": "GENERAL", "ANIME": "ANIME", "MANGA": "MANGA", "ROMANCE": "ROMANCE"}
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for entry in entries:
+            category = entry.get("ranking_category") or entry.get("category") or "NON_ROMANCE"
+            groups.setdefault(category, []).append(entry)
+        for category, group in groups.items():
             group_top = group[:3]
             group_top_ids = {entry["id"] for entry in group_top}
             group_bottom = [entry for entry in group[-3:] if entry["id"] not in group_top_ids]
             top.extend(group_top)
             bottom.extend(group_bottom)
-            lines.append(f"{heading} ({len(group)} total; #1 is their favorite in this list):")
+            lines.append(f"{headings[category]} RANKING ({len(group)} total; #1 is their favorite in this list):")
             lines.extend(_entry_line(entry, show_category=True) for entry in group_top)
             if group_bottom:
                 lines.append("LOWEST IN THIS LIST:")
                 lines.extend(_entry_line(entry, show_category=True) for entry in group_bottom)
             lines.append("")
         lines.append(
-            "Note: ranks are per list. Romance and Non-Romance titles are never compared against each other."
+            "Note: compare ranks within each title's ranking list."
         )
         lines.append("")
         lines.append("ALL TITLES ALREADY IN THEIR LIST (never recommend these):")
