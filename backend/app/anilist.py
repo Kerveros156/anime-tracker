@@ -251,9 +251,14 @@ def _clean_description(raw: Any) -> str:
     return text
 
 
-def _display_title(title_block: dict | None) -> str:
+def display_title(title_block: dict | None, media_type: str) -> str:
     block = title_block or {}
-    for key in ("userPreferred", "english", "romaji", "native"):
+    keys = (
+        ("english", "userPreferred", "romaji", "native")
+        if media_type == "ANIME"
+        else ("userPreferred", "english", "romaji", "native")
+    )
+    for key in keys:
         value = block.get(key)
         if isinstance(value, str) and value.strip():
             return value.strip()
@@ -356,7 +361,7 @@ def normalize_media(raw: dict) -> dict[str, Any]:
     cover = raw.get("coverImage") or {}
     cover_url = cover.get("extraLarge") or cover.get("large") or cover.get("medium") or ""
     genres = [str(g) for g in (raw.get("genres") or []) if g]
-    title = _display_title(raw.get("title"))
+    title = display_title(raw.get("title"), media_type)
     format_value = raw.get("format") or ""
     start_date = _clean_start_date(raw.get("startDate"))
 
@@ -909,7 +914,7 @@ def _aggregate_tv_group(
             "at": None,
             "date": date_text,
             "date_precision": precision,
-            "title": _display_title(raw.get("title")),
+            "title": display_title(raw.get("title"), "ANIME"),
         }
         idx = order_index.get(fid, 10**6)
         epoch = _date_sort_epoch(date_text)

@@ -59,8 +59,9 @@ async def lifespan(_app: FastAPI):
     try:
         with db_session() as conn:
             entries.normalize_ranks(conn)
+            entries.update_cached_anime_titles(conn)
     except Exception:  # pragma: no cover
-        logger.exception("Could not normalize ranks at startup")
+        logger.exception("Could not update saved rankings or anime titles at startup")
     logger.info("Anime Tracker API ready · SQLite: %s", db_path())
     try:
         yield

@@ -462,6 +462,34 @@ def list_active_entries(media_type: str | None = None) -> list[dict[str, Any]]:
     return [entry for entry in list_entries(media_type) if is_active_entry(entry)]
 
 
+def update_cached_anime_titles(conn: sqlite3.Connection) -> None:
+    """Apply English titles to existing AniList entries using saved metadata."""
+
+    rows = conn.execute(
+        "SELECT entry.id, entry.title, cache.payload FROM media_entries AS entry "
+        "JOIN anilist_cache AS cache ON cache.cache_key = 'media:v2:' || entry.anilist_id "
+        "WHERE entry.media_type = 'ANIME'"
+    ).fetchall()
+    for row in rows:
+        try:
+            titles = json.loads(row["payload"])["Media"]["title"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        if not isinstance(titles, dict):
+            continue
+        english = titles.get("english")
+        # Leave manually edited titles alone and keep the original when English is missing.
+        original_names = [
+            title.strip()
+            for key in ("userPreferred", "romaji", "native")
+            if isinstance(title := titles.get(key), str)
+        ]
+        if isinstance(english, str) and english.strip() and row["title"] in original_names:
+            normalized = english.strip()
+            if row["title"] != normalized:
+                conn.execute("UPDATE media_entries SET title = ? WHERE id = ?", (normalized, row["id"]))
+
+
 def find_entry_by_title(conn: sqlite3.Connection, title: str) -> dict[str, Any] | None:
     """Find an entry by exact title, then by unique/ranked substring match."""
 

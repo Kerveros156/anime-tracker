@@ -84,6 +84,8 @@ Saved models live in Ollama's own models folder and are shared with other Ollama
   pill shows what is currently loaded and **Unload** frees the VRAM immediately.
 - **Add titles** in *My List*: search AniList and hit **Add**, or use **Add manually**.
   Click a row to edit progress, completion, liked/disliked notes, or remove it.
+  Anime use AniList's English title when available. If a category search finds nothing,
+  search shows results from all categories.
 - **Rank** by dragging rows or clicking the rank number; every add lands at the bottom and
   drops into the strict 1..N order.
 - **Separate Romance** in *Settings → Rankings*. All shows your whole

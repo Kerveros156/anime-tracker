@@ -252,7 +252,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
   const [searchedQuery, setSearchedQuery] = useState('')
   const [searchedType, setSearchedType] = useState(tabs[0][0])
   const [searchedMode, setSearchedMode] = useState(romanceMode)
-  const [results, setResults] = useState([])
+  const [searchResult, setSearchResult] = useState(null)
+  const results = searchResult?.items ?? []
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState(null)
   const [searchRetryKey, setSearchRetryKey] = useState(0)
@@ -315,7 +316,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
 
   useEffect(() => {
     if (debouncedQuery.length < 2) {
-      setResults([])
+      setSearchResult(null)
       setSearchError(null)
       setSearchLoading(false)
       setSearchedQuery('')
@@ -326,7 +327,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
     const cacheKey = searchCacheKey(debouncedQuery, typeKey, mode)
     const cached = searchCacheRef.current.get(cacheKey)
     if (cached) {
-      setResults(cached)
+      setSearchResult(cached)
       setSearchedQuery(debouncedQuery)
       setSearchedType(typeKey)
       setSearchedMode(mode)
@@ -337,7 +338,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
     const controller = new AbortController()
     setSearchLoading(true)
     setSearchError(null)
-    const fetchResults = async () => {
+    const fetchScopedResults = async () => {
       if (mode && typeKey === 'ROMANCE') {
         const [anime, manga] = await Promise.allSettled([
           api.searchAniList({
@@ -372,23 +373,45 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
       })
       return Array.isArray(data.results) ? data.results : []
     }
+    const fetchResults = async () => {
+      const items = await fetchScopedResults()
+      if (items.length || typeKey === 'ALL' || controller.signal.aborted) {
+        return { items, allCategories: false }
+      }
+
+      const allKey = searchCacheKey(debouncedQuery, 'ALL', mode)
+      const cachedAll = searchCacheRef.current.get(allKey)
+      if (cachedAll) return { ...cachedAll, allCategories: true }
+
+      const data = await api.searchAniList({
+        query: debouncedQuery,
+        perPage: 8,
+        signal: controller.signal,
+      })
+      const allItems = Array.isArray(data.results) ? data.results : []
+      if (!controller.signal.aborted) {
+        searchCacheRef.current.set(allKey, { items: allItems, allCategories: false })
+      }
+      return { items: allItems, allCategories: true }
+    }
+
     fetchResults()
-      .then((list) => {
+      .then((result) => {
         if (controller.signal.aborted) return
-        searchCacheRef.current.set(cacheKey, list)
-        if (searchCacheRef.current.size > 40) {
+        searchCacheRef.current.set(cacheKey, result)
+        while (searchCacheRef.current.size > 40) {
           searchCacheRef.current.delete(searchCacheRef.current.keys().next().value)
         }
-        setResults(list)
+        setSearchResult(result)
         setSearchedQuery(debouncedQuery)
         setSearchedType(typeKey)
         setSearchedMode(mode)
         setSearchLoading(false)
       })
       .catch((err) => {
-        if (err?.name === 'AbortError') return
+        if (controller.signal.aborted || err?.name === 'AbortError') return
         setSearchError(err?.message || 'AniList search failed. Check your connection and try again.')
-        setResults([])
+        setSearchResult(null)
         setSearchedQuery(debouncedQuery)
         setSearchedType(typeKey)
         setSearchedMode(mode)
@@ -463,7 +486,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
   const handleClearSearch = () => {
     setQuery('')
     setDebouncedQuery('')
-    setResults([])
+    setSearchResult(null)
     setSearchError(null)
     setSearchLoading(false)
     searchInputRef.current?.focus()
@@ -924,7 +947,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
                 <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
                   {searchPending || searchLoading
                     ? 'Searching AniList…'
-                    : `AniList results for “${searchedQuery || trimmedQuery}”`}
+                    : searchResult?.allCategories && results.length > 0
+                      ? 'Results from all categories'
+                      : `AniList results for “${searchedQuery || trimmedQuery}”`}
                 </span>
                 {!searchPending && !searchLoading && !searchError && results.length > 0 && (
                   <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
@@ -989,9 +1014,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify, romanceM
                     No results found for “{searchedQuery || trimmedQuery}”.
                   </p>
                   <p className="mt-1 text-[11.5px] text-ink-500">
-                    {searchedType !== 'ALL'
-                      ? 'Try switching the filter to All, or a different title.'
-                      : 'Try a shorter title, the romaji name, or add it manually.'}
+                    Try a shorter title, the romaji name, or add it manually.
                   </p>
                 </div>
               )}

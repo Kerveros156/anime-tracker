@@ -488,9 +488,41 @@ def test_search_ranks_title_matches_above_synonym_only_short(client, monkeypatch
 
     assert [item["anilist_id"] for item in page["results"]] == [1, 9]
     grouped = page["results"][0]
+    assert grouped["title"] == "Demon Slayer: Kimetsu no Yaiba"
+    assert [part["title"] for part in grouped["seasons"]] == [
+        "Demon Slayer: Kimetsu no Yaiba", "Demon Slayer: The Movie"
+    ]
     assert grouped["season_ids"] == [1, 2]
     assert grouped["total_units"] == 26
     assert [part["format"] for part in grouped["seasons"]] == ["TV", "MOVIE"]
+
+
+def test_english_anime_titles_apply_to_existing_entries_with_cached_metadata(client, monkeypatch):
+    anime = raw_media(170942, "Ao no Hako", english="Blue Box")
+    manga = raw_media(132182, "Ao no Hako", english="Blue Box", media_type="MANGA")
+    untranslated = raw_media(222, "Romaji Title")
+    untranslated["title"]["english"] = None
+    assert anilist.normalize_media(untranslated)["title"] == "Romaji Title"
+    assert anilist.normalize_media(manga)["title"] == "Ao no Hako"
+
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport({170942: anime, 132182: manga}))
+    saved = client.post("/api/entries", json={"anilist_id": 170942}).json()
+    assert saved["title"] == "Blue Box"
+    manga_response = client.post("/api/entries", json={"anilist_id": 132182})
+    manga_response.raise_for_status()
+    assert manga_response.json()["title"] == "Ao no Hako"
+
+    path = f"/api/entries/{saved['id']}"
+    client.patch(path, json={"title": "Ao no Hako", "progress": 2}).raise_for_status()
+    with db_session() as conn:
+        entries.update_cached_anime_titles(conn)
+    restored = entries.get_entry(saved["id"])
+    assert (restored["title"], restored["progress"], restored["rank_position"]) == ("Blue Box", 2, 1)
+
+    client.patch(path, json={"title": "My Custom Title"}).raise_for_status()
+    with db_session() as conn:
+        entries.update_cached_anime_titles(conn)
+    assert entries.get_entry(saved["id"])["title"] == "My Custom Title"
 
 
 def test_movie_continuation_joins_franchise_and_status(client, monkeypatch):
