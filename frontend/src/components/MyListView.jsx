@@ -1031,12 +1031,47 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                       <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
                         {progressLabel(entry)}
                       </span>
+                      {entry.season_ids?.length > 1 && (
+                        <span
+                          title={`Episode total groups ${entry.season_ids.length} linked TV seasons`}
+                          className="chip border-brand-600/35 bg-brand-50 px-2 py-0.5 text-[9.5px] text-brand-800"
+                        >
+                          {entry.season_ids.length} seasons
+                        </span>
+                      )}
                       {entry.genres?.length > 0 && (
                         <span className="hidden truncate text-[11px] text-ink-500 md:inline">
                           {entry.genres.slice(0, 2).join(' · ')}
                         </span>
                       )}
                     </div>
+                    {entry.seasons?.length > 1 && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season completion">
+                        {entry.seasons.map((season, index) => {
+                          const unlocked = index === 0 || entry.seasons[index - 1]?.completed
+                          return (
+                            <span
+                              key={season.anilist_id ?? index}
+                              title={`Season ${index + 1}${season.title ? ` — ${season.title}` : ''}: ${
+                                season.completed
+                                  ? 'seen'
+                                  : `${season.progress ?? 0}/${season.episodes ?? '?'} episodes`
+                              }`}
+                              className={cn(
+                                'inline-flex h-4 min-w-4 items-center justify-center rounded border px-1 font-mono text-[9px] font-bold leading-none',
+                                season.completed
+                                  ? 'border-emerald-700/35 bg-emerald-600/15 text-emerald-800'
+                                  : unlocked
+                                    ? 'border-brand-600/35 bg-brand-50 text-brand-800'
+                                    : 'border-ink/15 bg-paper-100 text-ink-400',
+                              )}
+                            >
+                              {season.completed ? <Check size={9} strokeWidth={3} /> : index + 1}
+                            </span>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   <ChevronRight

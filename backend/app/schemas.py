@@ -68,9 +68,16 @@ class EntryCreate(BaseModel):
     next_airing_episode: int | None = Field(default=None, ge=1)
 
 
+class SeasonProgressUpdate(BaseModel):
+    anilist_id: int = Field(gt=0)
+    progress: int = Field(default=0, ge=0)
+    completed: bool = False
+
+
 class EntryUpdate(BaseModel):
     progress: int | None = Field(default=None, ge=0)
     user_completed: bool | None = None
+    seasons: list[SeasonProgressUpdate] | None = None
     liked_notes: str | None = None
     disliked_notes: str | None = None
     rank_position: int | None = Field(default=None, ge=1)

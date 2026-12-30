@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sqlite3
 from typing import Any
 
 from . import anilist
-from .db import db_session, read_session, utc_now_iso
+from .db import db_path, db_session, read_session, utc_now_iso
 from .errors import DuplicateEntryError, EntryError, NotFoundError, ValidationError
 
 MEDIA_TYPES = ("ANIME", "MANGA")
@@ -27,6 +28,7 @@ _UPDATABLE_FIELDS = {
     "liked_notes",
     "disliked_notes",
     "genres",
+    "seasons",
 }
 
 
@@ -48,7 +50,201 @@ def row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
             data["genres"] = []
     elif not isinstance(raw_genres, list):
         data["genres"] = []
+    raw_seasons = data.get("season_ids")
+    if isinstance(raw_seasons, str):
+        try:
+            parsed_seasons = json.loads(raw_seasons)
+            data["season_ids"] = (
+                [int(value) for value in parsed_seasons] if isinstance(parsed_seasons, list) else []
+            )
+        except (TypeError, ValueError):
+            data["season_ids"] = []
+    elif isinstance(raw_seasons, list):
+        data["season_ids"] = [int(value) for value in raw_seasons]
+    else:
+        data["season_ids"] = []
+    data["seasons"] = _clean_seasons(data.get("seasons"))
     return data
+
+
+def _clean_season_ids(values: Any) -> list[int]:
+    result: list[int] = []
+    for value in values or []:
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            continue
+        if number > 0 and number not in result:
+            result.append(number)
+    return sorted(result)
+
+
+def _maybe_int(value: Any) -> int | None:
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number
+
+
+def _clean_seasons(values: Any) -> list[dict[str, Any]]:
+    """Normalize stored season checklists (metadata + per-season progress)."""
+
+    if isinstance(values, str):
+        try:
+            values = json.loads(values)
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(values, list):
+        return []
+    result: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for index, raw in enumerate(values):
+        if not isinstance(raw, dict):
+            continue
+        season_id = _maybe_int(raw.get("anilist_id"))
+        if season_id is None or season_id <= 0 or season_id in seen:
+            continue
+        seen.add(season_id)
+        episodes = _maybe_int(raw.get("episodes", raw.get("total_units")))
+        if episodes is not None and episodes <= 0:
+            episodes = None
+        latest = _maybe_int(raw.get("latest_aired_unit"))
+        if latest is not None and latest < 0:
+            latest = 0
+        status = str(raw.get("status") or "FINISHED").upper()
+        if status not in STATUSES:
+            status = "FINISHED"
+        progress = max(0, _maybe_int(raw.get("progress")) or 0)
+        if episodes is not None:
+            progress = min(progress, episodes)
+        completed = bool(raw.get("completed"))
+        if episodes is not None and episodes > 0 and progress >= episodes:
+            completed = True
+        title = str(raw.get("title") or "").strip() or f"Season {index + 1}"
+        result.append(
+            {
+                "anilist_id": season_id,
+                "title": title,
+                "episodes": episodes,
+                "latest_aired_unit": latest,
+                "season_year": _maybe_int(raw.get("season_year")),
+                "status": status,
+                "progress": progress,
+                "completed": completed,
+            }
+        )
+    return result
+
+
+def _season_total(seasons: list[dict[str, Any]]) -> int | None:
+    totals = [season.get("episodes") for season in seasons]
+    if totals and all(isinstance(total, int) for total in totals):
+        return sum(totals)
+    return None
+
+
+def _mark_all_seasons(seasons: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    marked: list[dict[str, Any]] = []
+    for raw in seasons:
+        season = dict(raw)
+        episodes = season.get("episodes")
+        if isinstance(episodes, int) and episodes > 0:
+            season["progress"] = episodes
+        elif not season.get("progress") and isinstance(season.get("latest_aired_unit"), int):
+            season["progress"] = season["latest_aired_unit"]
+        season["completed"] = True
+        marked.append(season)
+    return marked
+
+
+def _distribute_season_progress(
+    seasons: list[dict[str, Any]], total_progress: int
+) -> list[dict[str, Any]]:
+    """Spread a whole-franchise episode count across seasons in order."""
+
+    remaining = max(0, int(total_progress))
+    result: list[dict[str, Any]] = []
+    for raw in seasons:
+        season = dict(raw)
+        episodes = season.get("episodes")
+        if isinstance(episodes, int) and episodes > 0:
+            taken = min(remaining, episodes)
+            season["progress"] = taken
+            season["completed"] = taken >= episodes
+            remaining -= taken
+        else:
+            season["progress"] = remaining
+            season["completed"] = False
+            remaining = 0
+        result.append(season)
+    return result
+
+
+def _initialize_season_progress(
+    seasons: list[dict[str, Any]], progress: int, user_completed: bool
+) -> list[dict[str, Any]]:
+    if len(seasons) < 2:
+        return []
+    base = [{**season, "progress": 0, "completed": False} for season in seasons]
+    if user_completed:
+        return _mark_all_seasons(base)
+    if progress > 0:
+        return _distribute_season_progress(base, progress)
+    return base
+
+
+def _merge_season_progress(
+    existing_seasons: list[dict[str, Any]], incoming: Any
+) -> list[dict[str, Any]]:
+    """Apply client season progress, enforcing sequential unlock order.
+
+    A season cannot be started until the previous one is completed; progress
+    on a locked season is discarded. Reducing a season below its total also
+    clears every later season so aggregates stay consistent.
+    """
+
+    incoming_by_id: dict[int, dict[str, Any]] = {}
+    if isinstance(incoming, list):
+        for raw in incoming:
+            if not isinstance(raw, dict):
+                continue
+            season_id = _maybe_int(raw.get("anilist_id"))
+            if season_id is not None and season_id > 0:
+                incoming_by_id[season_id] = raw
+
+    result: list[dict[str, Any]] = []
+    previous_completed = True
+    for raw in existing_seasons:
+        season = dict(raw)
+        season_id = int(season["anilist_id"])
+        episodes = season.get("episodes")
+        if not previous_completed:
+            season["progress"] = 0
+            season["completed"] = False
+            result.append(season)
+            continue
+
+        change = incoming_by_id.get(season_id)
+        if change is not None:
+            progress = max(0, _maybe_int(change.get("progress")) or 0)
+            completed = bool(change.get("completed"))
+        else:
+            progress = max(0, _maybe_int(season.get("progress")) or 0)
+            completed = bool(season.get("completed"))
+        if isinstance(episodes, int) and episodes > 0:
+            progress = min(progress, episodes)
+            if completed:
+                progress = episodes
+            elif progress >= episodes:
+                completed = True
+        season["progress"] = progress
+        season["completed"] = completed
+        result.append(season)
+        previous_completed = completed
+    return result
 
 
 def _clean_media_type(media_type: str | None, *, required: bool = True) -> str | None:
@@ -260,8 +456,8 @@ def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[
             anilist_id, title, media_type, cover_image, status, total_units,
             latest_aired_unit, next_airing_at, next_airing_episode, progress,
             user_completed, rank_position, liked_notes, disliked_notes, genres,
-            last_synced_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_synced_at, season_ids, seasons
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             values.get("anilist_id"),
@@ -280,6 +476,8 @@ def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[
             values.get("disliked_notes"),
             json.dumps(values.get("genres") or [], ensure_ascii=False),
             values.get("last_synced_at"),
+            json.dumps(_clean_season_ids(values.get("season_ids"))),
+            json.dumps(_clean_seasons(values.get("seasons")), ensure_ascii=False),
         ),
     )
     row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -296,8 +494,22 @@ def _media_values(
 ) -> dict[str, Any]:
     total = media.get("total_units")
     progress, total = _clamp_progress(_non_negative_int(progress, field="progress"), total)
+    anilist_id = int(media["anilist_id"])
+    season_ids = _clean_season_ids(media.get("season_ids"))
+    if len(season_ids) < 2:
+        # Mark single-season/non-TV entries as checked so legacy rows can be
+        # recognised as not yet enriched instead of being refreshed forever.
+        season_ids = [anilist_id]
+    seasons = _initialize_season_progress(
+        _clean_seasons(media.get("seasons")), progress, bool(user_completed)
+    )
+    if seasons:
+        progress = sum(int(season["progress"]) for season in seasons)
+        user_completed = bool(user_completed) or all(
+            bool(season["completed"]) for season in seasons
+        )
     return {
-        "anilist_id": int(media["anilist_id"]),
+        "anilist_id": anilist_id,
         "title": media["title"],
         "media_type": media["media_type"],
         "cover_image": media.get("cover_image") or "",
@@ -311,6 +523,8 @@ def _media_values(
         "liked_notes": _normalize_notes(liked_notes),
         "disliked_notes": _normalize_notes(disliked_notes),
         "genres": media.get("genres") or [],
+        "season_ids": season_ids,
+        "seasons": seasons,
         "last_synced_at": utc_now_iso(),
     }
 
@@ -331,16 +545,31 @@ def add_entry_from_anilist(
     """
 
     anilist_id = int(media["anilist_id"])
+    season_ids = _clean_season_ids(media.get("season_ids"))
     with db_session() as conn:
         existing_row = conn.execute(
             "SELECT * FROM media_entries WHERE anilist_id = ?", (anilist_id,)
         ).fetchone()
+        if not existing_row and len(season_ids) > 1:
+            # A different season of the same TV franchise may already be listed.
+            wanted = set(season_ids)
+            rows = conn.execute(
+                "SELECT * FROM media_entries WHERE anilist_id IS NOT NULL"
+            ).fetchall()
+            for candidate in rows:
+                candidate_entry = row_to_entry(candidate)
+                candidate_seasons = set(candidate_entry["season_ids"]) or {int(candidate_entry["anilist_id"])}
+                if wanted & candidate_seasons:
+                    existing_row = candidate
+                    break
         if existing_row:
             existing = row_to_entry(existing_row)
             if not update_existing:
                 raise DuplicateEntryError(
                     f"“{existing['title']}” is already in your list.", entry_id=existing["id"]
                 )
+            if len(season_ids) <= 1:
+                season_ids = [anilist_id]
             fields: dict[str, Any] = {
                 "title": media["title"],
                 "cover_image": media.get("cover_image") or "",
@@ -350,8 +579,11 @@ def add_entry_from_anilist(
                 "next_airing_at": media.get("next_airing_at"),
                 "next_airing_episode": media.get("next_airing_episode"),
                 "genres": media.get("genres") or [],
+                "season_ids": season_ids,
                 "last_synced_at": utc_now_iso(),
             }
+            if not existing.get("seasons"):
+                fields["seasons"] = media.get("seasons") or []
             if progress is not None:
                 fields["progress"] = progress
             if user_completed is not None:
@@ -410,6 +642,8 @@ def add_manual_entry(payload: dict[str, Any]) -> dict[str, Any]:
         "liked_notes": _normalize_notes(payload.get("liked_notes")),
         "disliked_notes": _normalize_notes(payload.get("disliked_notes")),
         "genres": [str(g) for g in genres][:20],
+        "season_ids": [],
+        "seasons": [],
         "last_synced_at": None,
     }
     with db_session() as conn:
@@ -454,14 +688,14 @@ def _apply_update(
             fields["next_airing_episode"], field="next_airing_episode"
         )
 
-    if "user_completed" in fields:
-        updates["user_completed"] = int(bool(fields["user_completed"]))
-
     if "liked_notes" in fields:
         updates["liked_notes"] = _normalize_notes(fields["liked_notes"])
 
     if "disliked_notes" in fields:
         updates["disliked_notes"] = _normalize_notes(fields["disliked_notes"])
+
+    if "season_ids" in fields:
+        updates["season_ids"] = json.dumps(_clean_season_ids(fields["season_ids"]))
 
     if "genres" in fields:
         genres = fields["genres"] or []
@@ -473,11 +707,52 @@ def _apply_update(
                 genres = [g.strip() for g in genres.split(",") if g.strip()]
         updates["genres"] = json.dumps([str(g) for g in genres][:20], ensure_ascii=False)
 
-    if "progress" in fields and fields["progress"] is not None:
-        progress = _non_negative_int(fields["progress"], field="progress")
-        effective_total = updates.get("total_units", existing.get("total_units"))
-        progress, _ = _clamp_progress(progress, effective_total)
-        updates["progress"] = progress
+    existing_seasons = existing.get("seasons") or []
+    grouped = len(existing_seasons) > 1
+    explicit_completed = fields.get("user_completed") if "user_completed" in fields else None
+    if grouped:
+        seasons = [dict(season) for season in existing_seasons]
+        seasons_touched = any(key in fields for key in ("seasons", "progress", "user_completed"))
+        if "seasons" in fields and fields["seasons"] is not None:
+            seasons = _merge_season_progress(seasons, fields["seasons"])
+        if "progress" in fields and fields["progress"] is not None and "seasons" not in fields:
+            progress_value = _non_negative_int(fields["progress"], field="progress")
+            effective_total = updates.get("total_units", existing.get("total_units"))
+            progress_value, _ = _clamp_progress(progress_value, effective_total)
+            seasons = _distribute_season_progress(seasons, progress_value)
+        if explicit_completed is True:
+            seasons = _mark_all_seasons(seasons)
+        elif explicit_completed is False and seasons and all(
+            bool(season["completed"]) for season in seasons
+        ):
+            # Unchecking the whole-anime box must leave at least one season
+            # incomplete so the aggregate stays consistent.
+            last = seasons[-1]
+            last["completed"] = False
+            episodes = last.get("episodes")
+            if isinstance(episodes, int) and episodes > 0:
+                last["progress"] = max(0, min(int(last["progress"]), episodes - 1))
+        if seasons_touched:
+            season_progress = sum(int(season["progress"]) for season in seasons)
+            all_completed = bool(seasons) and all(bool(season["completed"]) for season in seasons)
+            updates["seasons"] = json.dumps(seasons, ensure_ascii=False)
+            updates["progress"] = season_progress
+            if explicit_completed is False:
+                updates["user_completed"] = 0
+            else:
+                updates["user_completed"] = int(all_completed)
+    else:
+        if "seasons" in fields:
+            cleaned_seasons = _clean_seasons(fields["seasons"])
+            if len(cleaned_seasons) > 1:
+                updates["seasons"] = json.dumps(cleaned_seasons, ensure_ascii=False)
+        if "user_completed" in fields:
+            updates["user_completed"] = int(bool(fields["user_completed"]))
+        if "progress" in fields and fields["progress"] is not None:
+            progress = _non_negative_int(fields["progress"], field="progress")
+            effective_total = updates.get("total_units", existing.get("total_units"))
+            progress, _ = _clamp_progress(progress, effective_total)
+            updates["progress"] = progress
 
     if updates:
         assignments = ", ".join(f"{column} = ?" for column in updates)
@@ -539,27 +814,7 @@ async def refresh_entries_from_anilist() -> dict[str, Any]:
             if not media:
                 failed += 1
                 continue
-            conn.execute(
-                """
-                UPDATE media_entries SET
-                    title = ?, cover_image = ?, status = ?, total_units = ?,
-                    latest_aired_unit = ?, next_airing_at = ?, next_airing_episode = ?,
-                    genres = ?, last_synced_at = ?
-                WHERE id = ?
-                """,
-                (
-                    media["title"],
-                    media.get("cover_image") or "",
-                    media.get("status") or "FINISHED",
-                    media.get("total_units"),
-                    media.get("latest_aired_unit"),
-                    media.get("next_airing_at"),
-                    media.get("next_airing_episode"),
-                    json.dumps(media.get("genres") or [], ensure_ascii=False),
-                    now,
-                    entry_id,
-                ),
-            )
+            _write_refreshed_media(conn, entry_id, anilist_id, media, now)
             updated += 1
     return {
         "updated": updated,
@@ -569,3 +824,136 @@ async def refresh_entries_from_anilist() -> dict[str, Any]:
         "message": f"Refreshed {updated} of {len(linked)} AniList-linked entries."
         + (f" {failed} could not be found." if failed else ""),
     }
+
+
+def _write_refreshed_media(
+    conn: sqlite3.Connection,
+    entry_id: int,
+    anilist_id: int,
+    media: dict[str, Any],
+    synced_at: str,
+) -> None:
+    season_ids = _clean_season_ids(media.get("season_ids"))
+    if len(season_ids) < 2:
+        season_ids = [int(anilist_id)]
+    row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
+    existing = row_to_entry(row) if row else {}
+    old_seasons = existing.get("seasons") or []
+    progress = int(existing.get("progress") or 0)
+    user_completed = bool(existing.get("user_completed"))
+
+    new_seasons = _clean_seasons(media.get("seasons"))
+    seasons_payload: list[dict[str, Any]] = []
+    if len(new_seasons) >= 2:
+        base = [{**season, "progress": 0, "completed": False} for season in new_seasons]
+        old_by_id = {season["anilist_id"]: season for season in old_seasons}
+        overlap = any(season["anilist_id"] in old_by_id for season in base)
+        if overlap:
+            previous_completed = True
+            carried: list[dict[str, Any]] = []
+            for season in base:
+                old = old_by_id.get(season["anilist_id"])
+                episodes = season.get("episodes")
+                if old is not None and previous_completed:
+                    season_progress = max(0, _maybe_int(old.get("progress")) or 0)
+                    if isinstance(episodes, int) and episodes > 0:
+                        season_progress = min(season_progress, episodes)
+                    done = bool(old.get("completed"))
+                    if isinstance(episodes, int) and episodes > 0 and season_progress >= episodes:
+                        done = True
+                    season["progress"] = season_progress
+                    season["completed"] = done
+                carried.append(season)
+                previous_completed = bool(season["completed"])
+            seasons_payload = carried
+        else:
+            seasons_payload = _initialize_season_progress(base, progress, user_completed)
+        progress = sum(int(season["progress"]) for season in seasons_payload)
+        user_completed = bool(seasons_payload) and all(
+            bool(season["completed"]) for season in seasons_payload
+        )
+
+    conn.execute(
+        """
+        UPDATE media_entries SET
+            title = ?, cover_image = ?, status = ?, total_units = ?,
+            latest_aired_unit = ?, next_airing_at = ?, next_airing_episode = ?,
+            genres = ?, season_ids = ?, seasons = ?, progress = ?,
+            user_completed = ?, last_synced_at = ?
+        WHERE id = ?
+        """,
+        (
+            media["title"],
+            media.get("cover_image") or "",
+            media.get("status") or "FINISHED",
+            media.get("total_units"),
+            media.get("latest_aired_unit"),
+            media.get("next_airing_at"),
+            media.get("next_airing_episode"),
+            json.dumps(media.get("genres") or [], ensure_ascii=False),
+            json.dumps(season_ids),
+            json.dumps(seasons_payload, ensure_ascii=False),
+            progress,
+            int(user_completed),
+            synced_at,
+            entry_id,
+        ),
+    )
+
+
+# Entries that failed a best-effort legacy refresh in this process; avoids
+# stalling every list request while AniList is unreachable.
+_legacy_refresh_failed: set[tuple[str, int]] = set()
+
+
+def _refresh_fail_key(entry_id: int) -> tuple[str, int]:
+    return str(db_path()), int(entry_id)
+
+
+async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[dict[str, Any]]:
+    """List entries, enriching pre-season-grouping rows once, best-effort.
+
+    Databases created before TV seasons were grouped store only the root
+    season's episode count and have an empty ``season_ids`` array. Such rows
+    are refreshed in one batch the first time they are listed, so an existing
+    franchise entry picks up its full episode total without manual sync.
+    """
+
+    items = list_entries(media_type)
+    pending = [
+        entry
+        for entry in items
+        if entry.get("anilist_id") is not None
+        and (
+            not entry.get("season_ids")
+            or (len(entry.get("season_ids") or []) > 1 and not entry.get("seasons"))
+        )
+        and _refresh_fail_key(entry["id"]) not in _legacy_refresh_failed
+    ]
+    if not pending:
+        return items
+
+    ids = [int(entry["anilist_id"]) for entry in pending]
+    try:
+        found = await asyncio.wait_for(
+            anilist.fetch_media_by_ids(ids, force_refresh=False), timeout=6.0
+        )
+    except Exception:
+        _legacy_refresh_failed.update(_refresh_fail_key(entry["id"]) for entry in pending)
+        return items
+    if not found:
+        _legacy_refresh_failed.update(_refresh_fail_key(entry["id"]) for entry in pending)
+        return items
+
+    now = utc_now_iso()
+    changed = False
+    with db_session() as conn:
+        for entry in pending:
+            anilist_id = int(entry["anilist_id"])
+            media = found.get(anilist_id)
+            if not media:
+                _legacy_refresh_failed.add(_refresh_fail_key(entry["id"]))
+                continue
+            _write_refreshed_media(conn, entry["id"], anilist_id, media, now)
+            changed = True
+    return list_entries(media_type) if changed else items

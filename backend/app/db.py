@@ -74,7 +74,9 @@ CREATE TABLE IF NOT EXISTS media_entries (
     liked_notes TEXT,
     disliked_notes TEXT,
     genres TEXT NOT NULL DEFAULT '[]',
-    last_synced_at TEXT
+    last_synced_at TEXT,
+    season_ids TEXT NOT NULL DEFAULT '[]',
+    seasons TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_entries_rank ON media_entries (rank_position);
@@ -135,6 +137,12 @@ def init_db() -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
         conn.executescript(SCHEMA)
+        # Older databases predate grouped TV-season entries.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(media_entries)")}
+        if "season_ids" not in columns:
+            conn.execute("ALTER TABLE media_entries ADD COLUMN season_ids TEXT NOT NULL DEFAULT '[]'")
+        if "seasons" not in columns:
+            conn.execute("ALTER TABLE media_entries ADD COLUMN seasons TEXT NOT NULL DEFAULT '[]'")
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",

@@ -367,18 +367,19 @@ async def sync_anilist() -> dict[str, Any]:
 
 @app.get("/api/entries")
 async def list_entries(media_type: str | None = Query(default=None)) -> list[dict[str, Any]]:
-    return entries.list_entries(media_type)
+    return await entries.list_entries_with_legacy_sync(media_type)
 
 
 @app.get("/api/status")
 async def active_entries(media_type: str | None = Query(default=None)) -> list[dict[str, Any]]:
-    return entries.list_active_entries(media_type)
+    items = await entries.list_entries_with_legacy_sync(media_type)
+    return [entry for entry in items if entries.is_active_entry(entry)]
 
 
 @app.post("/api/entries", status_code=201)
 async def create_entry(payload: EntryCreate) -> dict[str, Any]:
     if payload.anilist_id is not None:
-        media = await anilist.fetch_media_by_id(payload.anilist_id)
+        media = await anilist.fetch_media_for_entry(payload.anilist_id)
         if not media:
             raise NotFoundError("That title could not be found on AniList.")
         entry, _created = entries.add_entry_from_anilist(

@@ -10,10 +10,20 @@ import json
 
 import httpx
 
-from app import anilist
+from app import anilist, entries
+from app.db import db_session
 
 
-def raw_media(media_id, title, *, media_type="ANIME", fmt="TV", year=2013, related=()):
+def raw_media(
+    media_id,
+    title,
+    *,
+    media_type="ANIME",
+    fmt="TV",
+    year=2013,
+    related=(),
+    episodes=None,
+):
     relations = []
     for relation_type, node_id, node_type, node_format in related:
         relations.append(
@@ -22,6 +32,8 @@ def raw_media(media_id, title, *, media_type="ANIME", fmt="TV", year=2013, relat
                 "node": {"id": node_id, "type": node_type, "format": node_format},
             }
         )
+    if episodes is None:
+        episodes = 25 if media_type == "ANIME" else None
     return {
         "id": media_id,
         "title": {"romaji": title, "english": title, "userPreferred": title},
@@ -33,7 +45,7 @@ def raw_media(media_id, title, *, media_type="ANIME", fmt="TV", year=2013, relat
         "type": media_type,
         "format": fmt,
         "status": "FINISHED",
-        "episodes": 25 if media_type == "ANIME" else None,
+        "episodes": episodes,
         "chapters": None if media_type == "ANIME" else 100,
         "volumes": None,
         "genres": ["Action"],
@@ -165,3 +177,210 @@ def test_search_endpoint_passes_media_type(client, monkeypatch):
     response = client.get("/api/anilist/search?query=show&media_type=ANIME&per_page=8")
     assert response.status_code == 200
     assert captured == {"query": "show", "media_type": "ANIME", "page": 1, "per_page": 8}
+
+
+def _season_chain(count=6):
+    medias = {}
+    episodes = [25, 12, 12, 10, 16, 12][:count]
+    for index in range(count):
+        media_id = index + 1
+        related = []
+        if index > 0:
+            related.append(("PREQUEL", media_id - 1, "ANIME", "TV"))
+        if index < count - 1:
+            related.append(("SEQUEL", media_id + 1, "ANIME", "TV"))
+        medias[media_id] = raw_media(
+            media_id,
+            f"Show Season {media_id}" if index else "Show",
+            year=2013 + index,
+            related=related,
+            episodes=episodes[index],
+        )
+    return medias
+
+
+def _fake_anilist_transport(medias, calls=None):
+    async def fake_graphql(query, variables, **kwargs):
+        if calls is not None:
+            calls.append((query, variables))
+        result = None
+        if "id_in" in query:
+            ids = variables.get("ids") or []
+            result = raw_page([medias[i] for i in ids if i in medias])
+        elif "ids" in variables:
+            ids = variables.get("ids") or []
+            result = raw_page([medias[i] for i in ids if i in medias])
+        elif "id" in variables:
+            result = {"Media": medias[variables["id"]]}
+        if kwargs.get("cache_key"):
+            anilist._cache_set(kwargs["cache_key"], result, anilist.MEDIA_TTL_SECONDS)
+        return result
+
+    return fake_graphql
+
+
+def test_fetch_media_for_entry_aggregates_full_tv_chain(client, monkeypatch):
+    medias = _season_chain(6)
+    calls = []
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias, calls))
+
+    response = client.post("/api/entries", json={"anilist_id": 1})
+    assert response.status_code == 201, response.text
+    entry = response.json()
+    assert entry["title"] == "Show"
+    assert entry["total_units"] == 87
+    assert entry["latest_aired_unit"] == 87
+    assert entry["season_ids"] == [1, 2, 3, 4, 5, 6]
+    assert [season["episodes"] for season in entry["seasons"]] == [25, 12, 12, 10, 16, 12]
+    assert all(season["progress"] == 0 for season in entry["seasons"])
+    assert all(not season["completed"] for season in entry["seasons"])
+    # The chain needs one hop per sequel, not just the first few rounds.
+    assert len(calls) == 6
+
+    listed = client.get("/api/entries").json()
+    assert listed[0]["total_units"] == 87
+    assert len(listed[0]["seasons"]) == 6
+
+
+def test_legacy_entry_auto_enriches_on_first_list(client, monkeypatch):
+    medias = _season_chain(2)
+    medias[1]["episodes"] = 25
+    medias[2]["episodes"] = 12
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO media_entries (
+                anilist_id, title, media_type, status, total_units,
+                latest_aired_unit, progress, rank_position
+            ) VALUES (1, 'Show', 'ANIME', 'FINISHED', 25, 25, 25, 1)
+            """
+        )
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    rows = client.get("/api/entries").json()
+    assert rows[0]["total_units"] == 37
+    assert rows[0]["season_ids"] == [1, 2]
+    # Existing 25-episode progress maps onto season 1 and unlocks season 2.
+    assert [season["progress"] for season in rows[0]["seasons"]] == [25, 0]
+    assert [season["completed"] for season in rows[0]["seasons"]] == [True, False]
+    assert rows[0]["progress"] == 25
+    assert rows[0]["user_completed"] is False
+
+
+def test_single_entry_stores_own_id_as_checked(client, monkeypatch):
+    medias = {1: raw_media(1, "Solo Movie", fmt="MOVIE", episodes=2)}
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    entry = client.post("/api/entries", json={"anilist_id": 1}).json()
+    assert entry["total_units"] == 2
+    assert entry["season_ids"] == [1]
+    assert entry["seasons"] == []
+
+
+def test_season_checklist_unlocks_and_aggregates(client, monkeypatch):
+    medias = _season_chain(3)
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+    created = client.post("/api/entries", json={"anilist_id": 1}).json()
+    entry_id = created["id"]
+    assert created["total_units"] == 49
+    assert [s["title"] for s in created["seasons"]] == [
+        "Show",
+        "Show Season 2",
+        "Show Season 3",
+    ]
+
+    # Locked seasons ignore progress/completion until the previous one is done.
+    locked = client.patch(
+        f"/api/entries/{entry_id}",
+        json={
+            "seasons": [
+                {"anilist_id": 1, "progress": 0, "completed": False},
+                {"anilist_id": 2, "progress": 0, "completed": False},
+                {"anilist_id": 3, "progress": 12, "completed": True},
+            ]
+        },
+    ).json()
+    assert locked["progress"] == 0
+    assert [s["progress"] for s in locked["seasons"]] == [0, 0, 0]
+    assert not any(s["completed"] for s in locked["seasons"])
+
+    # Completing season 1 and watching part of season 2 keeps season 3 locked.
+    partial = client.patch(
+        f"/api/entries/{entry_id}",
+        json={
+            "seasons": [
+                {"anilist_id": 1, "progress": 25, "completed": True},
+                {"anilist_id": 2, "progress": 5, "completed": False},
+                {"anilist_id": 3, "progress": 12, "completed": True},
+            ]
+        },
+    ).json()
+    assert partial["progress"] == 30
+    assert partial["user_completed"] is False
+    assert [s["completed"] for s in partial["seasons"]] == [True, False, False]
+    assert [s["progress"] for s in partial["seasons"]] == [25, 5, 0]
+
+    # The whole-anime checkbox completes every season.
+    completed = client.patch(
+        f"/api/entries/{entry_id}", json={"user_completed": True}
+    ).json()
+    assert completed["user_completed"] is True
+    assert completed["progress"] == 49
+    assert all(s["completed"] and s["progress"] == s["episodes"] for s in completed["seasons"])
+
+    # Unchecking an earlier season clears later seasons.
+    rewound = client.patch(
+        f"/api/entries/{entry_id}",
+        json={
+            "seasons": [
+                {"anilist_id": 1, "progress": 25, "completed": True},
+                {"anilist_id": 2, "progress": 11, "completed": False},
+                {"anilist_id": 3, "progress": 12, "completed": True},
+            ]
+        },
+    ).json()
+    assert rewound["progress"] == 36
+    assert rewound["user_completed"] is False
+    assert [s["progress"] for s in rewound["seasons"]] == [25, 11, 0]
+    assert [s["completed"] for s in rewound["seasons"]] == [True, False, False]
+
+    # Re-complete season 2 then toggle the whole-anime box off via API only:
+    # the final season is left incomplete instead of contradicting the aggregate.
+    client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 2, "progress": 12, "completed": True}]},
+    )
+    client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 3, "progress": 12, "completed": True}]},
+    )
+    whole = client.patch(f"/api/entries/{entry_id}", json={"user_completed": True}).json()
+    assert whole["progress"] == 49
+    unchecked = client.patch(f"/api/entries/{entry_id}", json={"user_completed": False}).json()
+    assert unchecked["user_completed"] is False
+    assert unchecked["progress"] == 48
+    assert [s["completed"] for s in unchecked["seasons"]] == [True, True, False]
+    assert unchecked["seasons"][-1]["progress"] == 11
+
+    # An aggregate progress PATCH (e.g. from Status view) distributes by season.
+    distributed = client.patch(f"/api/entries/{entry_id}", json={"progress": 30}).json()
+    assert distributed["progress"] == 30
+    assert [s["progress"] for s in distributed["seasons"]] == [25, 5, 0]
+    assert [s["completed"] for s in distributed["seasons"]] == [True, False, False]
+
+    # Refreshing metadata from AniList keeps per-season progress intact.
+    client.patch(
+        f"/api/entries/{entry_id}",
+        json={
+            "seasons": [
+                {"anilist_id": 1, "progress": 25, "completed": True},
+                {"anilist_id": 2, "progress": 4, "completed": False},
+            ]
+        },
+    )
+    refreshed = asyncio.run(entries.refresh_entries_from_anilist())
+    assert refreshed["updated"] == 1
+    listed = client.get("/api/entries").json()[0]
+    assert listed["progress"] == 29
+    assert [s["progress"] for s in listed["seasons"]] == [25, 4, 0]
+    assert [s["completed"] for s in listed["seasons"]] == [True, False, False]
