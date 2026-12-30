@@ -5,26 +5,42 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
-from . import __version__, anilist, chat, config, entries, ollama_client, recommendations
+from . import (
+    __version__,
+    anilist,
+    chat,
+    config,
+    entries,
+    models as model_catalog,
+    ollama_client,
+    ollama_service,
+    recommendations,
+    updates,
+)
 from .db import db_path, db_session, init_db, read_session, utc_now_iso
 from .errors import AppError, NotFoundError, OllamaError, ValidationError
 from .schemas import (
     ChatRequest,
     EntryCreate,
     EntryUpdate,
+    ModelPullRequest,
+    OnboardingCompleteRequest,
     RecommendationRequest,
     SettingsUpdate,
     SwitchModelRequest,
     UnloadRequest,
+    UpdateDismissRequest,
+    UpdateInstallRequest,
 )
-from .settings import read_settings, write_settings
+from .settings import get_setting, read_settings, set_setting, write_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("anime_tracker")
@@ -108,7 +124,11 @@ async def health() -> dict[str, Any]:
         "version": __version__,
         "time": utc_now_iso(),
         "database": db_path().name,
+        "database_path": str(db_path()),
         "ollama_url": config.OLLAMA_URL,
+        "packaged": config.is_frozen(),
+        "can_self_update": config.can_self_update(),
+        "ui_bundled": config.frontend_dist_dir() is not None,
     }
 
 
@@ -244,6 +264,76 @@ async def ollama_unload(payload: UnloadRequest | None = None) -> dict[str, Any]:
     }
 
 
+@app.post("/api/ollama/start")
+async def ollama_start() -> dict[str, Any]:
+    """Quietly start a local Ollama install if it isn't running."""
+
+    return await ollama_service.ensure_running()
+
+
+# ---------------------------------------------------------------------------
+# In-app model catalog + downloads
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/models/catalog")
+async def models_catalog() -> dict[str, Any]:
+    return await model_catalog.build_catalog()
+
+
+@app.get("/api/hardware")
+async def hardware() -> dict[str, Any]:
+    return model_catalog.detect_hardware()
+
+
+@app.post("/api/models/pull")
+async def models_pull(payload: ModelPullRequest) -> StreamingResponse:
+    entry = model_catalog.find_catalog_model(payload.model)
+    if entry is None:
+        raise ValidationError("That model isn't in the Anime Tracker catalog.")
+    generator = model_catalog.start_pull(entry)
+    return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)
+
+
+@app.post("/api/onboarding/complete")
+async def onboarding_complete(payload: OnboardingCompleteRequest) -> dict[str, Any]:
+    data = payload.model_dump(exclude_unset=True)
+    patch = {
+        key: data[key]
+        for key in ("default_model", "num_ctx")
+        if data.get(key) is not None
+    }
+    with db_session() as conn:
+        current = read_settings(conn)
+        updated = write_settings(conn, current, patch) if patch else current
+        set_setting(conn, "onboarding_complete", "1")
+    return {"onboarding_complete": True, "settings": updated}
+
+
+# ---------------------------------------------------------------------------
+# In-app update notifications + one-click self-update
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/updates/check")
+async def updates_check(force: bool = Query(default=False)) -> dict[str, Any]:
+    return await updates.check_for_update(force=force)
+
+
+@app.post("/api/updates/dismiss")
+async def updates_dismiss(payload: UpdateDismissRequest) -> dict[str, Any]:
+    updates.dismiss_update(payload.version)
+    return {"ok": True, "dismissed_version": payload.version}
+
+
+@app.post("/api/updates/install")
+async def updates_install(request: Request, payload: UpdateInstallRequest | None = None) -> StreamingResponse:
+    generator = await updates.install_update_stream(
+        request.app.state, payload.version if payload else None
+    )
+    return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)
+
+
 # ---------------------------------------------------------------------------
 # AniList search + sync
 # ---------------------------------------------------------------------------
@@ -358,3 +448,56 @@ async def generate_recommendations(payload: RecommendationRequest) -> StreamingR
         requested_model=payload.model,
     )
     return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# Bundled React UI (packaged desktop app / production build)
+# ---------------------------------------------------------------------------
+
+
+def _api_not_found() -> JSONResponse:
+    message = "Not found"
+    return JSONResponse(
+        status_code=404,
+        content={"detail": {"code": "not_found", "message": message, "error": message}},
+    )
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+async def serve_frontend(full_path: str):
+    if full_path == "api" or full_path.startswith("api/"):
+        return _api_not_found()
+
+    dist = config.frontend_dist_dir()
+    if dist is None:
+        if full_path in ("", "index.html"):
+            return JSONResponse(
+                {
+                    "app": config.APP_NAME,
+                    "version": __version__,
+                    "message": "UI build not found. Run `npm run build` inside frontend/ or use the dev server.",
+                }
+            )
+        raise NotFoundError("Not found")
+
+    try:
+        root = dist.resolve()
+        candidate = (root / full_path).resolve()
+        candidate.relative_to(root)
+    except (OSError, ValueError):
+        raise NotFoundError("Not found") from None
+
+    if candidate.is_file():
+        is_asset = "assets" in candidate.relative_to(root).parts[:1]
+        headers = (
+            {"Cache-Control": "public, max-age=31536000, immutable"}
+            if is_asset
+            else {"Cache-Control": "no-cache"}
+        )
+        return FileResponse(candidate, headers=headers)
+
+    if not Path(full_path).suffix:
+        index = root / "index.html"
+        if index.is_file():
+            return FileResponse(index, media_type="text/html", headers={"Cache-Control": "no-cache"})
+    raise NotFoundError("Not found")

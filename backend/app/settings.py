@@ -41,6 +41,23 @@ def validate_model_name(value: Any) -> str:
     return text
 
 
+def get_setting(conn: sqlite3.Connection, key: str, default: str | None = None) -> str | None:
+    """Read an internal (non-UI) setting value."""
+
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return row["value"] if row is not None else default
+
+
+def set_setting(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Write an internal (non-UI) setting value inside an open transaction."""
+
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, str(value)),
+    )
+
+
 def read_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     raw = {row["key"]: row["value"] for row in rows}

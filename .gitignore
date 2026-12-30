@@ -34,5 +34,15 @@ yarn-error.log*
 .vscode/
 .idea/
 .DS_Store
-Thumbs.db
+# Logs
 *.log
+
+# Desktop packaging outputs / local build tools
+build/
+.tools/
+packaging/dist/
+packaging/release/
+packaging/build/
+*.spec.bak
+installer/*.exe
+SHA256SUMS.txt

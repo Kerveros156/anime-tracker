@@ -220,6 +220,7 @@ export default function RecommendationsView({
   onDataChanged,
   onNavigate,
   onRetryConnection,
+  onManageModels,
   notify,
 }) {
   const [recs, setRecs] = useState([])
@@ -297,8 +298,8 @@ export default function RecommendationsView({
     if (!engineReady) {
       setError(
         ollamaOnline === false
-          ? 'Ollama is offline. Start it with `ollama serve`, then try again.'
-          : `Model “${model}” isn’t installed. Run \`ollama pull ${model}\` or pick another model above.`,
+          ? 'Ollama is offline. Start it from the model menu (or restart the app), then try again.'
+          : `Model “${model}” isn’t installed. Install it from the model menu or pick another model above.`,
       )
       return
     }
@@ -426,6 +427,7 @@ export default function RecommendationsView({
             activeModel={model}
             defaultModel={settings?.default_model}
             onRetry={onRetryConnection}
+            onManageModels={onManageModels}
           />
         </div>
 

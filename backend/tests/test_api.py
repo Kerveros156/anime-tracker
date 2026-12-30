@@ -35,7 +35,9 @@ def titles(client, path="/api/entries"):
 def test_health_and_default_settings(client):
     health = client.get("/api/health").json()
     assert health["status"] == "ok"
-    assert health["version"] == "1.0.0"
+    assert health["version"] == "1.1.0"
+    assert health["packaged"] is False
+    assert "database_path" in health
 
     settings = client.get("/api/settings").json()
     assert settings == {

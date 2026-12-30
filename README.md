@@ -11,55 +11,71 @@ history and AI models stay on your machine — no accounts, no subscriptions, no
   chapter input, and **Mark Completed**.
 - **Recommendations** — the model reads your rankings and notes, plans searches, pulls real
   unseen titles from AniList, then ranks them and explains why each one fits you.
-- **Settings & Sync** — context window (`num_ctx`) and `keep_alive`, AniList refresh, and a
-  one-click JSON export of everything.
-- **Model control** — switch installed Ollama models from the header, pin a default, watch
-  live VRAM usage and unload a model with one click (switching automatically unloads the
-  previous model).
+- **Settings & Sync** — context window (`num_ctx`) and `keep_alive`, AI model manager,
+  update checks, AniList refresh, and a one-click JSON export of everything.
+- **Model control** — install, switch and manage local Ollama models from the app, watch
+  live VRAM usage and unload a model with one click.
 
-## Requirements
+## Install on Windows
 
-| Tool | Version | Notes |
-| --- | --- | --- |
-| [Python](https://www.python.org/downloads/) | 3.10+ (tested on 3.12) | Tick **"Add python.exe to PATH"** during install. |
-| [Node.js](https://nodejs.org/) | 18+ (tested on 26) | Includes `npm`. |
-| [Ollama](https://ollama.com/download) | current | Must be running locally (`ollama serve`). |
+1. Download **`AnimeTracker-Setup.exe`** from
+   [GitHub Releases](https://github.com/Kerveros156/anime-tracker/releases/latest).
+   (`SHA256SUMS.txt` on the same release page lets you verify the download.)
+2. Run the setup. Windows SmartScreen may warn that the app is unrecognized because it
+   isn't signed with a paid code-signing certificate — click **More info → Run anyway**.
+3. The installer does **not** need administrator rights and does **not** ask for Python,
+   Node.js or any other runtime. It installs the app for your user in
+   `%LOCALAPPDATA%\Programs\AnimeTracker` and adds a Start Menu shortcut.
+4. If **Ollama** (the local AI engine) isn't installed yet, the setup downloads it
+   automatically during installation (about 2 GB, internet required once) and installs it
+   silently. If the download fails or you're offline, the app is still installed — install
+   Ollama later from [ollama.com/download](https://ollama.com/download).
+5. If the **Microsoft Edge WebView2 Runtime** is missing, the setup installs it silently
+   too (needed for the native app window). Without it the app falls back to your browser.
+6. On first launch, pick an AI model in the built-in picker:
 
-The default model is `gemma4:12b` (tool calling). Any tool-capable Ollama model works —
-`qwen3.5:9b` is tested too.
+   | Tier | Model | Download | Best for |
+   | --- | --- | --- | --- |
+   | Small | `qwen3.5:4b` | ~3.3 GB | 8 GB RAM / 6 GB VRAM laptops |
+   | Medium | `qwen3.5:9b` | ~6.6 GB | 16 GB RAM / 8 GB VRAM PCs |
+   | Large | `gemma4:12b` | ~7.7 GB | 32 GB RAM / 12 GB+ VRAM gaming PCs |
 
-## Setup (Windows)
+   The app checks your hardware and marks the recommended tier. Click **Install** and the
+   model downloads right in the window with a progress bar. You can also choose
+   **Decide later** and pick a model from the header or *Settings → AI models*.
 
-1. Install Python, Node.js and Ollama (links above).
-2. Download at least one tool-capable model (once, in a terminal):
-   ```bat
-   ollama pull gemma4:12b
-   ```
-   Make sure Ollama is running — the Ollama desktop app does this for you, or run
-   `ollama serve` in its own terminal.
-3. Double-click **`start.bat`** in this folder (or run it from a terminal).
+> Already have Ollama and a model installed? The picker detects them and skips onboarding
+> automatically.
 
-The first launch creates a private Python environment (`.venv`), installs the backend and
-frontend dependencies, starts both servers, and opens **http://127.0.0.1:5173** in your
-browser. Later launches skip the install step and start in a few seconds. Keep the console
-window open while you use the app; press `Ctrl+C` there to stop everything.
+### Updates
 
-### macOS / Linux
+Anime Tracker checks GitHub Releases in the background (no account, no personal data sent)
+and shows a banner when a newer version is published. Press **Update now** and the app
+downloads the new installer, verifies its SHA-256 checksum, closes itself, runs the setup
+silently and relaunches the updated version — your list, notes and chat history are kept.
+You can also check manually from *Settings → Updates*.
 
-The same launcher works from a terminal:
+### Your data
 
-```bash
-chmod +x start.sh backup.sh
-./start.sh
-```
+The installed app stores everything in **`%LOCALAPPDATA%\AnimeTracker`**:
 
-### Opening the app again later
+- `tracker.db` — your list, notes, chat history, settings and caches (SQLite).
+- `logs\anime-tracker.log` — diagnostic log if you ever need to troubleshoot.
 
-- **Windows:** double-click `start.bat`.
-- **macOS / Linux:** run `./start.sh`.
-- Ollama must be running for chat, recommendations and VRAM controls. The app still works
-  for browsing/editing your list when Ollama is offline, and shows a banner with the exact
-  `ollama serve` / `ollama pull <model>` command it needs.
+This folder is never touched by installs, updates or uninstalling the app, so your data
+survives upgrades and reinstalls. Use *Settings → Export JSON backup* for a portable copy.
+Saved models live in Ollama's own models folder and are shared with other Ollama apps.
+
+## What's new in v1.1.0
+
+- **One-file Windows installer** (`AnimeTracker-Setup.exe`) with automatic, silent Ollama
+  and WebView2 setup — no Python, Node.js or admin rights needed.
+- **Native desktop window** powered by WebView2, with single-instance focus, rotating logs
+  and a browser fallback when WebView2 is unavailable.
+- **First-run model picker** with hardware detection, one-click model downloads and live
+  progress (Small / Medium / Large tiers), plus an AI model manager in Settings.
+- **In-app update banner and one-click self-update** from GitHub Releases with SHA-256
+  verification.
 
 ## Using it
 
@@ -78,8 +94,7 @@ chmod +x start.sh backup.sh
   from a real AniList search and is filtered against your list; **Add to Status** adds it.
 - **Tune the model** in *Settings*: `num_ctx` from 2K up to 64K tokens and `keep_alive`
   (e.g. `5m`, `30m`, `1h`, `-1`). Both are sent on every Ollama chat call.
-- **Back up your data** any time with *Settings → Export JSON backup* (also available at
-  `http://127.0.0.1:8000/api/export`).
+- **Back up your data** any time with *Settings → Export JSON backup*.
 
 ### AI tool functions
 
@@ -94,7 +109,36 @@ The chat model can call exactly these functions (implemented in `backend/app/too
 | `add_or_update_entry(title, media_type=None, progress=None, user_completed=None, liked_notes=None, disliked_notes=None)` | Add from AniList or update an entry. |
 | `set_rank(title, rank_position)` | Move an entry to an exact numbered rank. |
 
-## Configuration (optional)
+## Run from source (development)
+
+Requirements:
+
+| Tool | Version | Notes |
+| --- | --- | --- |
+| [Python](https://www.python.org/downloads/) | 3.10+ (tested on 3.12) | Tick **"Add python.exe to PATH"** during install. |
+| [Node.js](https://nodejs.org/) | 18+ (tested on 26) | Includes `npm`. |
+| [Ollama](https://ollama.com/download) | current | Must be running locally (`ollama serve`). |
+
+The default model is `gemma4:12b` (tool calling). Any tool-capable Ollama model works —
+`qwen3.5:9b` is tested too.
+
+1. Clone the repo and install Ollama + at least one model:
+   ```bash
+   git clone https://github.com/Kerveros156/anime-tracker.git
+   cd anime-tracker
+   ollama pull gemma4:12b
+   ```
+2. **Windows:** double-click **`start.bat`** (or run the desktop window directly with
+   `.venv\Scripts\python.exe backend\launcher.py` after the first launch has created the
+   virtualenv). **macOS / Linux:** `chmod +x start.sh backup.sh && ./start.sh`.
+
+The first `start.bat` launch creates a private Python environment (`.venv`), installs the
+backend and frontend dependencies, starts both servers and opens
+**http://127.0.0.1:5173** in your browser. Later launches skip the install step and start in
+a few seconds. Keep the console window open while using the source launcher; press `Ctrl+C`
+there to stop everything. Source-mode data lives in `./tracker.db` in the project folder.
+
+### Configuration (optional, source mode)
 
 Copy `.env.example` to `.env` and edit any value:
 
@@ -106,110 +150,121 @@ Copy `.env.example` to `.env` and edit any value:
 | `TRACKER_DB_PATH` | `./tracker.db` | SQLite database location. |
 | `NO_OPEN` | `0` | Set to `1` to stop `start.bat` / `start.sh` opening the browser. |
 | `AUTO_BACKUP` | `1` | Set to `0` to skip the automatic GitHub backup on startup. |
+| `ANIME_TRACKER_DATA_DIR` | `%LOCALAPPDATA%\AnimeTracker` (installed app) | Override the data folder (used for testing). |
+| `ANIME_TRACKER_ALLOW_SELF_UPDATE` | `0` | Set to `1` in source mode to test the self-update flow. |
+| `ANIME_TRACKER_REPO` | `Kerveros156/anime-tracker` | GitHub repo (`owner/name`) used for update checks. |
 
-## Data & backups
+### Building the Windows installer
 
-- **Local database:** everything you track lives in `tracker.db` in this folder (WAL mode;
-  `tracker.db-wal` / `tracker.db-shm` may appear next to it). It is git-ignored.
-- **JSON export:** *Settings → Export JSON backup* downloads your entries, notes, chat
-  history, cached recommendations and settings as one portable JSON file.
-- **GitHub backup (automatic):** this project is backed up to the private repository
-  **https://github.com/Kerveros156/anime-tracker**. Each time the app starts, `start.bat` /
-  `start.sh` runs `scripts/github-backup.mjs --quiet` in the background, which commits any
-  changed project files and pushes them (a failed backup never blocks the app). You can run
-  the same backup manually at any time by double-clicking **`backup.bat`** — or `./backup.sh`
-  on macOS/Linux — or with `node scripts/github-backup.mjs`.
+On Windows with Python 3.12 and Node.js installed:
 
-To check that your latest changes reached GitHub, open the repository in a browser or run
-`git log --oneline -3` / `git status` in this folder.
-
-### What is (and isn't) uploaded
-
-| Backed up to GitHub | Never uploaded |
-| --- | --- |
-| App code (`backend/`, `frontend/src/`, `scripts/`, start & backup scripts) | `tracker.db*` (your list, notes, chat history) |
-| `README.md`, `.env.example`, `.gitignore` | `.env` and any secrets |
-| Dependency manifests (`requirements*.txt`, `package.json`, `package-lock.json`) | `.venv/`, `frontend/node_modules/`, `frontend/dist/` |
-| | Local JSON exports / backups |
-
-Your personal tracker data stays on this PC by design. To move it to another computer, use
-**Export JSON backup** (or copy `tracker.db` manually).
-
-### Setting the GitHub repo up on another machine (or after re-cloning)
-
-```bash
-git clone https://github.com/Kerveros156/anime-tracker.git
-cd anime-tracker
-# install Python, Node.js and Ollama as described above, then:
-./start.sh        # or start.bat on Windows
+```powershell
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+powershell -ExecutionPolicy Bypass -File scripts\build-installer.ps1
 ```
 
-If the folder ever loses its git remote, re-attach it from inside the project folder:
+The script builds the frontend, packages the app with PyInstaller (onedir), fetches the
+WebView2 bootstrapper and compiles `installer\AnimeTracker.iss` with Inno Setup 6.7
+installed into `.tools\innosetup` automatically. Output:
 
-```bash
-git init -b main
-git remote add origin https://github.com/Kerveros156/anime-tracker.git
-git add -A && git commit -m "Initial backup"
-git push -u origin main
-```
+- `packaging\release\AnimeTracker-Setup.exe` — the installer (Ollama is downloaded at
+  install time, so the setup itself stays small).
+- `packaging\release\SHA256SUMS.txt` — `<sha256>  AnimeTracker-Setup.exe`.
 
-Credentials come from your normal Git credential manager (`git credential`); the backup
-scripts never store or print passwords.
+Pushing a `v*` tag (for example `v1.1.1`) runs `.github/workflows/release.yml`, which builds
+the installer on a clean `windows-latest` runner and publishes it to GitHub Releases. If a
+release for the tag already has an `AnimeTracker-Setup.exe` asset, the workflow leaves it
+untouched.
 
-## Tests
+### Tests
 
-The backend has a small offline test suite (no Ollama or AniList calls, temporary database):
+The backend has an offline test suite (no Ollama or AniList calls, temporary database):
 
 ```bat
 .venv\Scripts\python.exe -m pytest backend\tests
 ```
 
-On macOS/Linux use `.venv/bin/python -m pytest backend/tests` (run it once from the
-`backend` folder if you prefer `pytest.ini` defaults).
+On macOS/Linux use `.venv/bin/python -m pytest backend/tests`.
+
+### Development backup
+
+Source checkouts on the development machine can back up the project to the public repository
+`https://github.com/Kerveros156/anime-tracker` with `backup.bat` / `./backup.sh` (or
+`node scripts/github-backup.mjs`); `start.bat` also runs it in the background unless
+`AUTO_BACKUP=0`. It never uploads `tracker.db*`, `.env`, `.venv/`, `node_modules/`,
+`frontend/dist/` or build outputs, and it uses your normal Git credential manager — the
+scripts never store or print passwords.
 
 ## Project structure
 
 ```
 backend/
   app/
-    main.py            FastAPI routes (/api/...)
+    main.py            FastAPI routes (/api/...) + bundled UI serving
     entries.py         ranked list, progress, Status rules
     tools.py           the six Ollama tool functions
     chat.py            streaming chat + tool loop
     recommendations.py two-stage recommendation pipeline
     anilist.py         cached AniList GraphQL client
     ollama_client.py   Ollama transport, VRAM unload/switch
+    ollama_service.py  engine status/warmup/start helpers
+    models.py          model catalog, hardware detection, pull streaming
+    updates.py         GitHub release checks + self-update helper
     db.py, settings.py, schemas.py, prompts.py, config.py, errors.py
+  launcher.py          native desktop window launcher (PyInstaller entry logic)
   tests/               offline pytest suite
-  requirements.txt
+  requirements.txt / requirements-dev.txt / requirements-build.txt
 frontend/
   src/                 React 18 + Vite + Tailwind UI
-    App.jsx            state wiring, polling, model switching
-    components/        ChatView, MyListView, StatusView, RecommendationsView, ...
-frontend/dist/         optional production build (`npm run build --prefix frontend`)
+    App.jsx            state wiring, onboarding, updates, model switching
+    components/        ChatView, MyListView, StatusView, ..., ModelPickerModal, UpdateBanner
+  dist/                production build (generated, ignored by git)
+packaging/
+  AnimeTracker.spec    PyInstaller onedir spec (exe icon + version resource)
+  entry.py             tiny PyInstaller entry point
+installer/
+  AnimeTracker.iss     Inno Setup per-user installer script
 scripts/
-  start.mjs            one-command launcher (also runs the GitHub backup)
+  build-installer.ps1  one-command installer build + checksums
+  make-icon.py         generates assets/icon.png + assets/icon.ico
+  start.mjs            source launcher (also runs the GitHub backup)
   github-backup.mjs    auto-commit + push backup
-start.bat / start.sh   launch the app
-backup.bat / backup.sh run a backup on demand
-tracker.db             your local data (created on first launch, ignored by git)
+assets/                app icons
+start.bat / start.sh   source launcher
+backup.bat / backup.sh development backup on demand
+.github/workflows/release.yml  tag-triggered installer release
 ```
 
 ## Troubleshooting
 
-- **"Ollama is offline" banner** — start Ollama (`ollama serve` or the desktop app), then
-  press **Retry**. The page also reconnects automatically.
-- **"Model … isn't installed" banner** — run `ollama pull <model>` or pick an installed
-  model from the header dropdown. A missing model can be set as default; the app will simply
-  wait until it is installed.
-- **Port already in use** — an older instance may still be running (open
-  http://127.0.0.1:5173), or change `API_PORT` / `WEB_PORT` in `.env`.
+- **SmartScreen says "Windows protected your PC"** — click **More info → Run anyway**.
+  The app is free and unsigned; you can verify the download with `SHA256SUMS.txt` from the
+  release page.
+- **"Ollama is offline" banner** — start Ollama (the desktop app or `ollama serve`), or press
+  **Start Ollama** in the banner; the page also reconnects automatically. If Ollama isn't
+  installed, run `AnimeTracker-Setup.exe` again or install it from
+  [ollama.com/download](https://ollama.com/download).
+- **"Model … isn't installed" / no models listed** — open the model picker (*Install a
+  model* or *Settings → AI models*) and download one; or run `ollama pull <model>`.
+- **A model download fails** — check the internet connection and free disk space, then press
+  **Install** again. Already-downloaded layers are reused.
+- **Window is blank or falls back to the browser** — the WebView2 Runtime is missing or
+  broken; re-run `AnimeTracker-Setup.exe` (it installs WebView2 silently) or install
+  [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/). You can
+  force the browser with `AnimeTracker.exe --browser`.
+- **Port already in use (source mode)** — an older instance may still be running, or change
+  `API_PORT` / `WEB_PORT` in `.env`. The installed app picks a free port automatically.
 - **Chat says the model doesn't support tools** — use a tool-capable model such as
-  `gemma4:12b` or `qwen3.5:9b`.
-- **Out of memory / very slow generation** — lower `num_ctx` in *Settings & Sync* (8K or
-  16K), unload other models, or use a smaller model.
-- **Vite fails to start after `npm install` blocked esbuild's postinstall script** — run
-  `npm install-scripts approve esbuild` in `frontend/` (or `npm rebuild esbuild`), then start
-  again.
-- **Backup failed** — your files are still saved locally. Run `backup.bat` / `./backup.sh`
-  to see the error; it is usually a login or remote issue (`git push` from a terminal).
+  `gemma4:12b`, `qwen3.5:9b` or `qwen3.5:4b`.
+- **Out of memory / very slow generation** — pick a smaller model, lower `num_ctx` in
+  *Settings & Sync* (8K or 16K), or unload other models.
+- **Vite fails to start after `npm install` blocked esbuild's postinstall script (source
+  mode)** — run `npm install-scripts approve esbuild` in `frontend/` (or `npm rebuild
+  esbuild`), then start again.
+- **An update says it failed** — the app keeps running on the current version and shows the
+  error; download `AnimeTracker-Setup.exe` from the release page and run it manually. Your
+  data is kept.
+- **Developer backup failed** — files are still saved locally. Run `backup.bat` /
+  `./backup.sh` to see the error; it is usually a login or remote issue (`git push` from a
+  terminal).

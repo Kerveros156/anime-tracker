@@ -18,6 +18,9 @@ export default function TopBar({
   unloading,
   onUnload,
   onOpenSettings,
+  onManageModels,
+  onStartOllama,
+  startingOllama,
   numCtx,
   keepAlive,
 }) {
@@ -36,7 +39,7 @@ export default function TopBar({
         loadedModel.expires_at ? `, keep-alive until ${new Date(loadedModel.expires_at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : ''
       })${loaded.length > 1 ? ` · ${loaded.length} models resident` : ''}`
     : online === false
-      ? 'Ollama is offline. Start it with ollama serve.'
+      ? 'Ollama is offline. Use Start Ollama in the model menu or restart the app.'
       : 'No model is loaded in VRAM right now.'
 
   const dotClass =
@@ -77,6 +80,9 @@ export default function TopBar({
           numCtx={numCtx}
           keepAlive={keepAlive}
           onOpenSettings={onOpenSettings}
+          onManageModels={onManageModels}
+          onStartOllama={onStartOllama}
+          startingOllama={startingOllama}
         />
 
         <div

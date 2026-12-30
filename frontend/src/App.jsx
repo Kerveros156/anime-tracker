@@ -9,6 +9,9 @@ import MyListView from './components/MyListView'
 import StatusView from './components/StatusView'
 import RecommendationsView from './components/RecommendationsView'
 import SettingsModal from './components/SettingsModal'
+import ModelPickerModal from './components/ModelPickerModal'
+import UpdateBanner from './components/UpdateBanner'
+import UpdateModal from './components/UpdateModal'
 import Toasts from './components/Toasts'
 
 const EMPTY_STATS = { entries: 0, active: 0, anime: 0, manga: 0, ranked: 0 }
@@ -32,6 +35,17 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [toasts, setToasts] = useState([])
 
+  // Desktop-product state: model catalog / onboarding, health, in-app updates.
+  const [health, setHealth] = useState(null)
+  const [catalog, setCatalog] = useState(null)
+  const [bootSettled, setBootSettled] = useState(false)
+  const [onboardingResolved, setOnboardingResolved] = useState(false)
+  const [modelsModalOpen, setModelsModalOpen] = useState(false)
+  const [startingOllama, setStartingOllama] = useState(false)
+  const [updateInfo, setUpdateInfo] = useState(null)
+  const [updateModalOpen, setUpdateModalOpen] = useState(false)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+
   const onlineRef = useRef(null)
   const activeModelRef = useRef(null)
   const switchingRef = useRef(false)
@@ -40,6 +54,9 @@ export default function App() {
   const backendDownRef = useRef(false)
   const toastIdRef = useRef(0)
   const timersRef = useRef(new Set())
+  const checkingUpdateRef = useRef(false)
+  const startingOllamaRef = useRef(false)
+  const onboardingAutoMarkedRef = useRef(false)
 
   useEffect(() => {
     activeModelRef.current = activeModel
@@ -88,6 +105,43 @@ export default function App() {
     loadStats()
     setRefreshKey((key) => key + 1)
   }, [loadStats])
+
+  // ---------------------------------------------------------------- catalog / updates
+  const loadCatalog = useCallback(async ({ silent = false } = {}) => {
+    try {
+      const data = await api.getModelsCatalog()
+      setCatalog(data)
+      return data
+    } catch (err) {
+      if (!silent && err?.code === 'backend_offline') setBackendDown(true)
+      return null
+    }
+  }, [])
+
+  const checkUpdates = useCallback(
+    async (force = false) => {
+      if (checkingUpdateRef.current) return null
+      checkingUpdateRef.current = true
+      setCheckingUpdate(true)
+      try {
+        const data = await api.checkUpdates(force)
+        setUpdateInfo(data)
+        return data
+      } catch (err) {
+        if (err?.code === 'backend_offline') setBackendDown(true)
+        const message = err?.message || 'Could not check for updates.'
+        if (force) {
+          setUpdateInfo((prev) => ({ ...(prev || {}), update_available: false, error: message }))
+          notify(message, 'error')
+        }
+        return null
+      } finally {
+        checkingUpdateRef.current = false
+        setCheckingUpdate(false)
+      }
+    },
+    [notify],
+  )
 
   // ---------------------------------------------------------------- Ollama
   const refreshTags = useCallback(async ({ silent = false } = {}) => {
@@ -146,9 +200,105 @@ export default function App() {
 
   const handleRetryConnection = useCallback(() => {
     refreshTags()
-  }, [refreshTags])
+    loadCatalog({ silent: true })
+  }, [loadCatalog, refreshTags])
 
-  // Initial boot: settings + stats + Ollama discovery.
+  const handleStartOllama = useCallback(async () => {
+    if (startingOllamaRef.current) return null
+    startingOllamaRef.current = true
+    setStartingOllama(true)
+    try {
+      const result = await api.startOllama()
+      if (result?.online) {
+        await refreshTags()
+        await loadCatalog({ silent: true })
+        notify('Ollama is online.', 'success')
+      } else {
+        notify(result?.error || 'Ollama is still starting up. Try again in a moment.', 'info')
+        refreshTags({ silent: true })
+        loadCatalog({ silent: true })
+      }
+      return result
+    } catch (err) {
+      notify(err?.message || 'Could not start Ollama.', 'error')
+      return null
+    } finally {
+      startingOllamaRef.current = false
+      setStartingOllama(false)
+    }
+  }, [loadCatalog, notify, refreshTags])
+
+  const handleUseCatalogModel = useCallback(
+    async (entry, { suggestedCtx = false } = {}) => {
+      if (!entry?.model) return { ok: false, message: 'Unknown model.' }
+      try {
+        let updated = null
+        if (suggestedCtx) {
+          const result = await api.completeOnboarding({
+            default_model: entry.model,
+            ...(entry.suggested_num_ctx ? { num_ctx: entry.suggested_num_ctx } : {}),
+          })
+          updated = result?.settings || null
+          setOnboardingResolved(true)
+          setCatalog((prev) => (prev ? { ...prev, onboarding_complete: true } : prev))
+        } else {
+          updated = await api.updateSettings({ default_model: entry.model })
+        }
+        if (updated) setSettings(updated)
+
+        let switchError = null
+        try {
+          await api.switchModel(entry.model)
+        } catch (err) {
+          switchError = err
+        }
+        setActiveModel(entry.model)
+        await refreshPs()
+        await refreshTags({ silent: true })
+        if (switchError) {
+          notify(switchError.message || `Saved ${entry.model} as default, but could not load it yet.`, 'error')
+        } else {
+          notify(`${entry.name || entry.model} is ready — now using ${entry.model}.`, 'success')
+        }
+        return { ok: true }
+      } catch (err) {
+        if (err?.code === 'backend_offline') setBackendDown(true)
+        const message = err?.message || 'Could not use that model.'
+        notify(message, 'error')
+        return { ok: false, message }
+      }
+    },
+    [notify, refreshPs, refreshTags],
+  )
+
+  const handleSkipOnboarding = useCallback(async () => {
+    setOnboardingResolved(true)
+    setCatalog((prev) => (prev ? { ...prev, onboarding_complete: true } : prev))
+    try {
+      await api.completeOnboarding({})
+    } catch {
+      // Non-fatal: the choice is remembered on the next successful save.
+    }
+    notify('No problem — you can install an AI model anytime from the model menu.', 'info')
+  }, [notify])
+
+  const handleDismissUpdate = useCallback(async () => {
+    const version = updateInfo?.latest_version
+    if (!version) return
+    setUpdateInfo((prev) => (prev ? { ...prev, dismissed: true, dismissed_version: version } : prev))
+    try {
+      await api.dismissUpdate(version)
+    } catch {
+      // Dismissal is best-effort; the banner stays hidden for this session either way.
+    }
+  }, [updateInfo?.latest_version])
+
+  const openModelsModal = useCallback(() => {
+    setModelsModalOpen(true)
+    loadCatalog({ silent: true })
+  }, [loadCatalog])
+
+  // Initial boot: settings + stats + Ollama discovery + health/catalog/update check.
   useEffect(() => {
     let cancelled = false
     const bootstrap = async () => {
@@ -171,12 +321,58 @@ export default function App() {
         loadStats()
         refreshTags()
       }
+      try {
+        const h = await api.health()
+        if (!cancelled) setHealth(h)
+      } catch {
+        // health is optional; settings already carry what the UI needs
+      }
+      try {
+        const c = await api.getModelsCatalog()
+        if (!cancelled) setCatalog(c)
+      } catch {
+        // catalog is retried when the model manager or onboarding opens
+      }
     }
     bootstrap()
+    const settleTimer = window.setTimeout(() => setBootSettled(true), 1800)
+    const updateTimer = window.setTimeout(() => {
+      if (!document.hidden) checkUpdates(false)
+    }, 3200)
     return () => {
       cancelled = true
+      window.clearTimeout(settleTimer)
+      window.clearTimeout(updateTimer)
     }
-  }, [loadStats, refreshTags])
+  }, [loadStats, refreshTags, checkUpdates])
+
+  // Keep catalog in sync when Ollama comes online or goes away.
+  useEffect(() => {
+    if (online === true && catalog?.ollama_online === false) loadCatalog({ silent: true })
+  }, [online, catalog?.ollama_online, loadCatalog])
+
+  useEffect(() => {
+    if (catalog?.ollama_online === true && online === false) refreshTags({ silent: true })
+  }, [catalog?.ollama_online, online, refreshTags])
+
+  // Long-lived sessions: re-check for updates every four hours.
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) checkUpdates(false)
+    }, 4 * 60 * 60 * 1000)
+    return () => window.clearInterval(timer)
+  }, [checkUpdates])
+
+  // Returning users who already have a catalog model installed skip onboarding.
+  useEffect(() => {
+    if (!catalog || catalog.onboarding_complete) return
+    const hasInstalled = Array.isArray(catalog.models) && catalog.models.some((item) => item.installed === true)
+    if (hasInstalled && !onboardingAutoMarkedRef.current) {
+      onboardingAutoMarkedRef.current = true
+      setOnboardingResolved(true)
+      api.completeOnboarding({}).catch(() => {})
+    }
+  }, [catalog])
 
   // Poll /api/ps every 5 seconds for live VRAM state; rediscover models periodically.
   useEffect(() => {
@@ -293,11 +489,21 @@ export default function App() {
 
   const navItem = useMemo(() => NAV_ITEMS.find((item) => item.id === tab) || NAV_ITEMS[0], [tab])
 
+  const catalogHasInstalled = Boolean(catalog?.models?.some((item) => item.installed === true))
+  const onboardingOpen = Boolean(
+    bootSettled &&
+      catalog &&
+      catalog.onboarding_complete === false &&
+      !onboardingResolved &&
+      !catalogHasInstalled,
+  )
+
   const engineProps = {
     activeModel: currentModel,
     settings,
     ollamaOnline: online,
     modelInstalled,
+    onManageModels: openModelsModal,
   }
 
   return (
@@ -321,8 +527,17 @@ export default function App() {
           unloading={unloading}
           onUnload={handleUnload}
           onOpenSettings={() => setSettingsOpen(true)}
+          onManageModels={openModelsModal}
+          onStartOllama={handleStartOllama}
+          startingOllama={startingOllama}
           numCtx={settings?.num_ctx}
           keepAlive={settings?.keep_alive}
+        />
+
+        <UpdateBanner
+          info={updateInfo}
+          onOpen={() => setUpdateModalOpen(true)}
+          onDismiss={handleDismissUpdate}
         />
 
         {backendDown && (
@@ -333,7 +548,7 @@ export default function App() {
             <span className="flex min-w-0 items-start gap-2">
               <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-300" />
               <span>
-                Can&apos;t reach the local backend. Make sure the app is running (start.bat / start.sh) — retrying
+                Can&apos;t reach the local Anime Tracker service. Try closing and reopening the app — retrying
                 automatically.
               </span>
             </span>
@@ -404,6 +619,44 @@ export default function App() {
         notify={notify}
         ollamaOnline={online}
         activeModel={currentModel}
+        health={health}
+        updateInfo={updateInfo}
+        checkingUpdate={checkingUpdate}
+        onCheckUpdates={checkUpdates}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
+        onOpenModels={openModelsModal}
+      />
+
+      <ModelPickerModal
+        open={onboardingOpen}
+        mode="onboarding"
+        catalog={catalog}
+        activeModel={currentModel}
+        onRefreshCatalog={loadCatalog}
+        onUseModel={handleUseCatalogModel}
+        onSkip={handleSkipOnboarding}
+        notify={notify}
+      />
+
+      <ModelPickerModal
+        open={!onboardingOpen && modelsModalOpen}
+        mode="manage"
+        catalog={catalog}
+        activeModel={currentModel}
+        onRefreshCatalog={loadCatalog}
+        onUseModel={handleUseCatalogModel}
+        onClose={() => {
+          setModelsModalOpen(false)
+          loadCatalog({ silent: true })
+        }}
+        notify={notify}
+      />
+
+      <UpdateModal
+        open={updateModalOpen}
+        info={updateInfo}
+        health={health}
+        onClose={() => setUpdateModalOpen(false)}
       />
 
       <Toasts toasts={toasts} onDismiss={dismissToast} />

@@ -192,6 +192,7 @@ export default function ChatView({
   onDataChanged,
   onRetryConnection,
   onOpenSettings,
+  onManageModels,
   notify,
 }) {
   const [messages, setMessages] = useState([])
@@ -411,6 +412,7 @@ export default function ChatView({
             activeModel={activeModel}
             defaultModel={settings?.default_model}
             onRetry={onRetryConnection}
+            onManageModels={onManageModels}
           />
         </div>
       </div>

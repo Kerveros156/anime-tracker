@@ -89,3 +89,32 @@ class SwitchModelRequest(BaseModel):
 
 class UnloadRequest(BaseModel):
     model: str | None = Field(default=None, max_length=200)
+
+
+class ModelPullRequest(BaseModel):
+    model: str = Field(min_length=1, max_length=200)
+
+
+class OnboardingCompleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_model: str | None = Field(default=None, min_length=1, max_length=200)
+    num_ctx: int | None = Field(default=None, ge=config.MIN_NUM_CTX, le=config.MAX_NUM_CTX)
+
+    @field_validator("default_model")
+    @classmethod
+    def _validate_model(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        text = value.strip()
+        if not text or any(ch in text for ch in "\r\n\t"):
+            raise ValueError("Model name must be a short, non-empty string")
+        return text
+
+
+class UpdateDismissRequest(BaseModel):
+    version: str = Field(min_length=1, max_length=64)
+
+
+class UpdateInstallRequest(BaseModel):
+    version: str | None = Field(default=None, max_length=64)

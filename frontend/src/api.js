@@ -2,7 +2,7 @@ const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
 
 function friendlyNetworkError() {
   const error = new Error(
-    "Can't reach the local Anime Tracker backend. Make sure it is running (use start.bat or start.sh), then try again.",
+    "Can't reach the local Anime Tracker service. Try closing and reopening the app, then try again.",
   )
   error.code = 'backend_offline'
   return error
@@ -127,8 +127,24 @@ export const api = {
 
   getOllamaTags: (signal) => request('/api/ollama/tags', { signal }),
   getOllamaPs: (signal) => request('/api/ollama/ps', { signal }),
+  startOllama: () => request('/api/ollama/start', { method: 'POST' }),
   switchModel: (model) => request('/api/ollama/switch', { method: 'POST', body: { model } }),
   unloadModel: (model) => request('/api/ollama/unload', { method: 'POST', body: { model } }),
+
+  getModelsCatalog: (signal) => request('/api/models/catalog', { signal }),
+  pullModel: ({ model, signal, onEvent }) =>
+    streamNdjson('/api/models/pull', { body: { model }, signal, onEvent }),
+  completeOnboarding: (payload = {}) =>
+    request('/api/onboarding/complete', { method: 'POST', body: payload }),
+
+  checkUpdates: (force = false) => request(`/api/updates/check${force ? '?force=true' : ''}`),
+  dismissUpdate: (version) => request('/api/updates/dismiss', { method: 'POST', body: { version } }),
+  installUpdate: ({ version, signal, onEvent }) =>
+    streamNdjson('/api/updates/install', {
+      body: version ? { version } : {},
+      signal,
+      onEvent,
+    }),
 
   searchAniList: ({ query, mediaType, page = 1, perPage = 10, signal }) => {
     const params = new URLSearchParams()

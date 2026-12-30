@@ -1,0 +1,93 @@
+name: Release Windows installer
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check for an already published installer
+        id: check
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $headers = @{
+            Authorization = "Bearer $env:GH_TOKEN"
+            Accept = "application/vnd.github+json"
+            "User-Agent" = "anime-tracker-release"
+          }
+          $url = "https://api.github.com/repos/${{ github.repository }}/releases/tags/$env:TAG"
+          $response = Invoke-WebRequest -Uri $url -Headers $headers -SkipHttpErrorCheck
+          $skip = $false
+          if ($response.StatusCode -eq 200) {
+            $release = $response.Content | ConvertFrom-Json
+            if ($release.assets.name -contains "AnimeTracker-Setup.exe") {
+              $skip = $true
+            }
+          }
+          Write-Host "Existing release with installer: $skip"
+          "skip=$($skip.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Check out source
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        if: steps.check.outputs.skip != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install build dependencies
+        if: steps.check.outputs.skip != 'true'
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install -r backend\requirements-build.txt
+          npm ci --prefix frontend --no-audit --no-fund
+
+      - name: Build installer and checksums
+        if: steps.check.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart("v")
+          & .\scripts\build-installer.ps1 -Version $version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem packaging\release | Select-Object Name, Length
+          Get-Content packaging\release\SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        if: steps.check.outputs.skip != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Anime Tracker ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            packaging/release/AnimeTracker-Setup.exe
+            packaging/release/SHA256SUMS.txt

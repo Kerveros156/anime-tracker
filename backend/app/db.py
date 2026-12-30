@@ -27,7 +27,7 @@ def db_path() -> Path:
     raw = os.getenv("TRACKER_DB_PATH")
     if raw:
         return Path(raw).expanduser().resolve()
-    return (config.ROOT_DIR / "tracker.db").resolve()
+    return (config.data_dir() / "tracker.db").resolve()
 
 
 def get_conn() -> sqlite3.Connection:

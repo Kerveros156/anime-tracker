@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  Download,
   Loader2,
   Pin,
   RefreshCw,
@@ -85,6 +86,9 @@ export default function ModelSelector({
   numCtx,
   keepAlive,
   onOpenSettings,
+  onManageModels,
+  onStartOllama,
+  startingOllama,
 }) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef(null)
@@ -200,11 +204,21 @@ export default function ModelSelector({
                   Ollama is offline
                 </div>
                 <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-400">
-                  Start it in a terminal, then hit refresh:
+                  Anime Tracker can start the local Ollama engine for you. If it doesn&apos;t come online, run{' '}
+                  <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[10.5px] text-amber-100">
+                    ollama serve
+                  </code>{' '}
+                  or restart the app.
                 </p>
-                <code className="mt-2 block rounded-lg border border-white/[0.07] bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-amber-100">
-                  ollama serve
-                </code>
+                <button
+                  type="button"
+                  onClick={() => onStartOllama?.()}
+                  disabled={startingOllama}
+                  className="btn-primary mt-2.5 h-8 w-full text-[11.5px]"
+                >
+                  {startingOllama ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
+                  {startingOllama ? 'Starting Ollama…' : 'Start Ollama'}
+                </button>
               </div>
             )}
 
@@ -212,11 +226,20 @@ export default function ModelSelector({
               <div className="m-1.5 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5">
                 <div className="text-[12.5px] font-medium text-slate-200">No models installed yet</div>
                 <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-400">
-                  Pull a tool-capable model in a terminal:
+                  Install a ready-to-use model right here — no terminal needed. Small works on most PCs, Medium
+                  and Large are smarter if you have a bigger GPU.
                 </p>
-                <code className="mt-2 block rounded-lg border border-white/[0.07] bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-brand-200">
-                  ollama pull {defaultModel || 'gemma4:12b'}
-                </code>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false)
+                    onManageModels?.()
+                  }}
+                  className="btn-primary mt-2.5 h-8 w-full text-[11.5px]"
+                >
+                  <Download size={12} />
+                  Install a model
+                </button>
               </div>
             )}
 
@@ -276,9 +299,20 @@ export default function ModelSelector({
               type="button"
               onClick={() => {
                 setOpen(false)
+                onManageModels?.()
+              }}
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg py-1 text-[10.5px] text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-brand-200"
+            >
+              <Download size={11} />
+              Install or manage models…
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false)
                 onOpenSettings?.()
               }}
-              className="mt-2 flex w-full items-center justify-center gap-1.5 py-1 text-[10.5px] text-slate-500 transition-colors hover:text-slate-300"
+              className="mt-0.5 flex w-full items-center justify-center gap-1.5 py-1 text-[10.5px] text-slate-500 transition-colors hover:text-slate-300"
             >
               <SlidersHorizontal size={11} />
               Engine settings &amp; context window

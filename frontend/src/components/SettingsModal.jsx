@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ArrowUpCircle,
   CheckCircle2,
   Cpu,
   DatabaseBackup,
@@ -53,6 +54,12 @@ export default function SettingsModal({
   notify,
   ollamaOnline,
   activeModel,
+  health,
+  updateInfo,
+  checkingUpdate,
+  onCheckUpdates,
+  onOpenUpdateModal,
+  onOpenModels,
 }) {
   const [numCtx, setNumCtx] = useState(settings?.num_ctx ?? 32768)
   const [keepAlive, setKeepAlive] = useState(settings?.keep_alive ?? '5m')
@@ -387,6 +394,33 @@ export default function SettingsModal({
             </div>
           </section>
 
+          {/* AI models */}
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <HardDriveDownload size={16} className="mt-0.5 shrink-0 text-brand-300" />
+                <div>
+                  <h3 className="text-[13.5px] font-medium text-slate-100">AI models</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                    Install Small (Qwen 3.5 4B), Medium (Qwen 3.5 9B) or Large (Gemma 4 12B) with one click, or switch
+                    the active model. Downloads run in the background — no terminal needed.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.()
+                  onOpenModels?.()
+                }}
+                className="btn-ghost h-10 shrink-0 px-4 text-[12.5px]"
+              >
+                <HardDriveDownload size={14} />
+                Manage models
+              </button>
+            </div>
+          </section>
+
           {/* AniList */}
           <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
@@ -471,8 +505,91 @@ export default function SettingsModal({
               <HardDriveDownload size={13} className="mt-0.5 shrink-0 text-slate-500" />
               <span>
                 Your live database is <code className="font-mono text-[10.5px] text-slate-400">tracker.db</code> in
-                the project folder. The JSON export is perfect for safekeeping or moving to another PC.
+                your app data folder
+                {health?.database_path ? (
+                  <>
+                    {' '}
+                    (<code className="break-all font-mono text-[10.5px] text-slate-400">{health.database_path}</code>)
+                  </>
+                ) : (
+                  ' (on Windows: %LOCALAPPDATA%\\AnimeTracker)'
+                )}
+                . Updates and reinstalls keep it. The JSON export is perfect for safekeeping or moving to another PC.
               </span>
+            </div>
+          </section>
+
+          {/* Updates */}
+          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <ArrowUpCircle size={16} className="mt-0.5 shrink-0 text-fuchsia-300" />
+                <div>
+                  <h3 className="text-[13.5px] font-medium text-slate-100">Updates</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                    You&apos;re running{' '}
+                    <span className="font-medium text-slate-300">
+                      Anime Tracker v{health?.version || updateInfo?.current_version || '…'}
+                    </span>
+                    {health?.packaged ? ' (installed desktop app)' : ''}. New versions are announced in a banner
+                    in the app and can install with one click &amp; restart, keeping your list and settings.
+                  </p>
+                  {updateInfo?.error && (
+                    <div
+                      role="alert"
+                      className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-[11.5px] leading-relaxed text-amber-100"
+                    >
+                      <AlertCircle size={13} className="mt-0.5 shrink-0 text-amber-300" />
+                      {updateInfo.error}
+                    </div>
+                  )}
+                  {updateInfo && !updateInfo.error && updateInfo.update_available && updateInfo.latest_version && (
+                    <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-brand-400/25 bg-brand-500/[0.08] px-3 py-2 text-[11.5px] leading-relaxed text-brand-50">
+                      <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-brand-200" />
+                      <span>
+                        <span className="font-medium">v{updateInfo.latest_version} is available.</span>{' '}
+                        {updateInfo.can_self_update
+                          ? 'Install it with one click — Anime Tracker restarts automatically.'
+                          : 'Download the installer from the GitHub release page.'}
+                      </span>
+                    </div>
+                  )}
+                  {updateInfo && !updateInfo.error && !updateInfo.update_available && updateInfo.latest_version && (
+                    <div className="mt-2.5 flex items-center gap-2 text-[11.5px] text-emerald-300/90">
+                      <CheckCircle2 size={13} className="shrink-0 text-emerald-400/80" />
+                      You&apos;re on the latest version.
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {updateInfo?.update_available && updateInfo.latest_version && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose?.()
+                      onOpenUpdateModal?.()
+                    }}
+                    className="btn-primary h-10 px-4 text-[12.5px]"
+                  >
+                    <ArrowUpCircle size={14} />
+                    Update to v{updateInfo.latest_version}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onCheckUpdates?.(true)}
+                  disabled={checkingUpdate}
+                  className="btn-ghost h-10 px-4 text-[12.5px]"
+                >
+                  {checkingUpdate ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <RefreshCw size={14} />
+                  )}
+                  {checkingUpdate ? 'Checking…' : 'Check for updates'}
+                </button>
+              </div>
             </div>
           </section>
 
@@ -480,7 +597,7 @@ export default function SettingsModal({
             <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-400/70" />
             <span>
               Local-first by design: chat, rankings and notes are stored on this PC. Only AniList cover images,
-              metadata queries and (optionally) your GitHub backup leave the machine.
+              metadata queries and update checks to GitHub (for the public release feed) leave the machine.
             </span>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Download, RefreshCw } from 'lucide-react'
 
 function Command({ children }) {
   return (
@@ -18,6 +18,7 @@ export default function EngineBanner({
   activeModel,
   defaultModel,
   onRetry,
+  onManageModels,
 }) {
   const model = activeModel || defaultModel || 'gemma4:12b'
   if (ollamaOnline === false) {
@@ -29,8 +30,8 @@ export default function EngineBanner({
         <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-300" />
         <div className="min-w-0 flex-1">
           <span className="font-semibold text-amber-100">Ollama is offline.</span>{' '}
-          Start it with <Command>ollama serve</Command> and make sure your model is installed with{' '}
-          <Command>ollama pull {model}</Command>. This page will reconnect automatically.
+          Open the model menu to hit <span className="font-medium text-amber-100">Start Ollama</span>, or launch it
+          from the Start Menu (or with <Command>ollama serve</Command>). This page reconnects automatically.
         </div>
         {onRetry && (
           <button
@@ -54,10 +55,19 @@ export default function EngineBanner({
       >
         <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-300" />
         <div className="min-w-0 flex-1">
-          <span className="font-semibold text-amber-100">Model “{activeModel}” isn&apos;t installed.</span>{' '}
-          Run <Command>ollama pull {activeModel}</Command> in a terminal, or choose another installed model from
-          the dropdown above.
+          <span className="font-semibold text-amber-100">Model “{activeModel}” isn&apos;t installed.</span> Install it
+          in one click from the model manager, or pick another installed model from the dropdown above.
         </div>
+        {onManageModels && (
+          <button
+            type="button"
+            onClick={onManageModels}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-300/20 bg-amber-300/10 px-2.5 py-1.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-amber-300/20"
+          >
+            <Download size={12} />
+            Install models
+          </button>
+        )}
       </div>
     )
   }
