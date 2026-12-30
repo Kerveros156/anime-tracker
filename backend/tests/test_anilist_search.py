@@ -426,6 +426,48 @@ def test_ongoing_manga_enriches_chapters_and_preserves_a_manual_next_date(client
     assert (refreshed["latest_aired_unit"], refreshed["progress"]) == (91, 42)
 
 
+def test_manga_catalog_fallback_requires_a_verified_edition_and_numbered_release(client, monkeypatch):
+    manga = raw_media(24, "Catalog Series", media_type="MANGA", fmt="MANGA", status="RELEASING")
+    manga.update(chapters=None, idMal=124, externalLinks=[])
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport({24: manga}))
+    canonical = "299f205c-aa9f-45ed-ba0f-d1b39f8e6d3e"
+    future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+
+    class CatalogClient:
+        async def get(self, url, **kwargs):
+            if url.endswith("/manga"):
+                result = [
+                    {"id": "09a1c2a8-acde-432d-808b-eadf6afbf604", "attributes": {
+                        "title": {"en": "Catalog Series"}, "links": {"al": "25"},
+                    }},
+                    {"id": "3f7f7125-0628-4f34-9917-c90bc2518ec6", "attributes": {
+                        "title": {"en": "Catalog Series (Fan Colored)"},
+                        "altTitles": [{"en": "Catalog Series"}], "links": {"al": "24"},
+                    }},
+                    {"id": canonical, "attributes": {
+                        "title": {"en": "Catalog Series"}, "links": {"mal": "124"},
+                    }},
+                ]
+            else:
+                assert url.endswith(f"/manga/{canonical}/feed")
+                result = [
+                    {"attributes": {"chapter": "95", "title": "Afterword"}},
+                    {"attributes": {"chapter": "94", "readableAt": future}},
+                    {"attributes": {"chapter": "93.5"}},
+                    {"attributes": {"chapter": "93"}},
+                ]
+            return httpx.Response(200, json={"data": result}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(anilist, "_http_client", CatalogClient)
+    result = client.post("/api/entries", json={"anilist_id": 24})
+    assert result.status_code == 201
+    manga = result.json()
+    assert manga["latest_aired_unit"] == 93
+    assert manga["total_units"] is None
+    assert manga["next_release"]["provider"] == "MangaDex catalog"
+    assert manga["next_release"].get("date") is None
+
+
 def test_legacy_entry_auto_enriches_on_first_list(client, monkeypatch):
     medias = _season_chain(2)
     medias[1]["episodes"] = 25

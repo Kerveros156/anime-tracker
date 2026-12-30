@@ -5,7 +5,14 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from html import unescape
+from unicodedata import normalize
 from urllib.parse import parse_qs, urlsplit
+from uuid import UUID
+
+import httpx
+
+
+_MANGADEX_API = "https://api.mangadex.org"
 
 
 def publisher_page(raw: dict) -> tuple[str, str] | None:
@@ -62,3 +69,96 @@ def parse_chapter_listing(provider: str, markup: str) -> tuple[int | None, str |
                 continue
         latest = max(latest or 0, number)
     return latest, min(upcoming).isoformat() if upcoming else None, None
+
+
+def _title_key(title: str) -> str:
+    return " ".join(re.findall(r"\w+", normalize("NFKC", title).casefold()))
+
+
+def _catalog_match(candidates: list, raw: dict, titles: list[str]) -> UUID | None:
+    title_keys = {_title_key(title) for title in titles}
+    primary_matches = set()
+    alternate_matches = set()
+    for candidate in candidates:
+        attributes = candidate.get("attributes") or {}
+        if attributes.get("chapterNumbersResetOnNewVolume"):
+            continue
+        links = attributes.get("links") or {}
+        anilist_id = str(raw["id"])
+        mal_id = str(raw.get("idMal") or "")
+        linked_anilist = str(links.get("al") or "")
+        linked_mal = str(links.get("mal") or "")
+        if linked_anilist:
+            if linked_anilist != anilist_id:
+                continue
+        elif not mal_id or linked_mal != mal_id:
+            continue
+        if mal_id and linked_mal and linked_mal != mal_id:
+            continue
+        try:
+            media_id = UUID(candidate["id"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        names = attributes.get("title") or {}
+        if any(isinstance(name, str) and _title_key(name) in title_keys for name in names.values()):
+            primary_matches.add(media_id)
+        else:
+            for names in attributes.get("altTitles") or []:
+                if any(isinstance(name, str) and _title_key(name) in title_keys for name in names.values()):
+                    alternate_matches.add(media_id)
+                    break
+    matches = primary_matches or alternate_matches
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def _published_number(chapter: dict, now: datetime) -> int | None:
+    attributes = chapter.get("attributes") or {}
+    number = re.fullmatch(r"([1-9][0-9]{0,5})(?:\.0+)?", str(attributes.get("chapter")))
+    if not number or re.match(r"\s*(?:afterword|omake|bonus chapter|extra chapter)\b",
+                              attributes.get("title") or "", re.IGNORECASE):
+        return None
+    for key in ("publishAt", "readableAt"):
+        timestamp = attributes.get(key)
+        if timestamp:
+            try:
+                published = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                if published.tzinfo is None or published > now:
+                    return None
+            except ValueError:
+                return None
+    return int(number[1])
+
+
+async def fetch_catalog_chapters(client: httpx.AsyncClient, raw: dict) -> tuple[int, str] | None:
+    """Find a confidently matched series and its highest listed published chapter."""
+
+    block = raw.get("title") or {}
+    titles = list(dict.fromkeys(
+        title.strip() for key in ("romaji", "english", "native")
+        if isinstance(title := block.get(key), str) and title.strip()
+    ))
+    for title in titles[:2]:
+        response = await client.get(
+            f"{_MANGADEX_API}/manga", params={"title": title, "limit": 12},
+            timeout=5.0, follow_redirects=False,
+        )
+        response.raise_for_status()
+        media_id = _catalog_match(response.json().get("data") or [], raw, titles)
+        if media_id:
+            break
+    else:
+        return None
+
+    response = await client.get(
+        f"{_MANGADEX_API}/manga/{media_id}/feed",
+        params={"limit": 32, "order[chapter]": "desc", "includeFuturePublishAt": "0"},
+        timeout=5.0, follow_redirects=False,
+    )
+    response.raise_for_status()
+    now = datetime.now(timezone.utc)
+    numbers = (
+        number for chapter in response.json().get("data") or []
+        if (number := _published_number(chapter, now)) is not None
+    )
+    highest = max(numbers, default=None)
+    return (highest, f"https://mangadex.org/title/{media_id}") if highest is not None else None

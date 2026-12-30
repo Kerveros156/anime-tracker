@@ -55,6 +55,7 @@ ANILIST_GENRES: list[str] = [
 MEDIA_FIELDS = """
 fragment MediaFields on Media {
   id
+  idMal
   title { romaji english native userPreferred }
   synonyms
   coverImage { extraLarge large medium color }
@@ -1286,34 +1287,51 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
     if media["media_type"] != "MANGA" or (media["status"] == "FINISHED" and media["total_units"]):
         return
     publisher = manga_releases.publisher_page(raw)
-    if publisher is None:
+    if publisher is not None:
+        provider, url = publisher
+        cache_key = f"manga-chapters:v2:{media['anilist_id']}:{url}"
+        cached, fresh = _cache_get(cache_key)
+        if force_refresh or not fresh:
+            try:
+                response = await _http_client().get(
+                    url, timeout=5.0, follow_redirects=False, headers={"Accept": "text/html"},
+                )
+                response.raise_for_status()
+                latest, date_text, listed_releases = manga_releases.parse_chapter_listing(provider, response.text)
+                if latest is not None or date_text is not None or listed_releases is not None:
+                    cached = {"latest": latest, "date": date_text, "listed_releases": listed_releases}
+                    _cache_set(cache_key, cached, MEDIA_TTL_SECONDS)
+            except httpx.HTTPError:
+                pass
+        if isinstance(cached, dict):
+            if cached.get("latest") is not None:
+                media["latest_aired_unit"] = cached["latest"]
+            media["next_release"] = {
+                "kind": "chapter", "label": "Next chapter",
+                "date": cached.get("date"), "date_precision": "day" if cached.get("date") else None,
+                "provider": provider, "provider_url": url,
+                "latest_numbered_chapter": cached.get("latest"),
+                "listed_releases": cached.get("listed_releases"),
+            }
+
+    if media["latest_aired_unit"] is not None or (media.get("next_release") or {}).get("date"):
         return
-    provider, url = publisher
-    cache_key = f"manga-chapters:v2:{media['anilist_id']}:{url}"
-    cached, fresh = _cache_get(cache_key)
+    cache_key = f"manga-catalog:v1:{media['anilist_id']}"
+    catalog, fresh = _cache_get(cache_key)
     if force_refresh or not fresh:
         try:
-            response = await _http_client().get(
-                url, timeout=5.0, follow_redirects=False, headers={"Accept": "text/html"},
-            )
-            response.raise_for_status()
-            latest, date_text, listed_releases = manga_releases.parse_chapter_listing(provider, response.text)
-            if latest is not None or date_text is not None or listed_releases is not None:
-                cached = {"latest": latest, "date": date_text, "listed_releases": listed_releases}
-                _cache_set(cache_key, cached, MEDIA_TTL_SECONDS)
-        except httpx.HTTPError:
+            match = await manga_releases.fetch_catalog_chapters(_http_client(), raw)
+            catalog = {"latest": match[0], "url": match[1]} if match else {}
+            _cache_set(cache_key, catalog, MEDIA_TTL_SECONDS)
+        except (httpx.HTTPError, ValueError):
             pass
-    if not isinstance(cached, dict):
-        return
-    if cached.get("latest") is not None:
-        media["latest_aired_unit"] = cached["latest"]
-    media["next_release"] = {
-        "kind": "chapter", "label": "Next chapter",
-        "date": cached.get("date"), "date_precision": "day" if cached.get("date") else None,
-        "provider": provider, "provider_url": url,
-        "latest_numbered_chapter": cached.get("latest"),
-        "listed_releases": cached.get("listed_releases"),
-    }
+    if isinstance(catalog, dict) and catalog:
+        media["latest_aired_unit"] = catalog["latest"]
+        media["next_release"] = {
+            "kind": "chapter", "label": "Next chapter",
+            "provider": "MangaDex catalog", "provider_url": catalog["url"],
+            "latest_numbered_chapter": catalog["latest"],
+        }
 
 
 async def search_anilist(

@@ -708,6 +708,9 @@ export default function EntryDetailModal({
               {entry.next_release.listed_releases != null && ` · ${entry.next_release.listed_releases} episodes listed`}
             </p>
           )}
+          {isManga && entry.total_units == null && entry.latest_aired_unit == null && (
+            <p className="mt-2 text-[12px] text-ink-500">Latest numbered chapter unavailable.</p>
+          )}
 
           {rankScope && (
             <label className="mt-6 block max-w-xs">
