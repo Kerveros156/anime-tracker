@@ -99,7 +99,7 @@ def test_existing_database_migrates_category_rank_column(tmp_path, monkeypatch):
     conn = sqlite3.connect(path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(media_entries)")}
-        assert {"category_rank", "season_ids", "seasons", "next_release", "media_rank"} <= columns
+        assert {"category_rank", "season_ids", "seasons", "next_release", "media_rank", "romance_override"} <= columns
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(media_entries)")}
         assert "idx_media_entries_category_rank" in indexes
         row = conn.execute(
@@ -144,6 +144,25 @@ def test_optional_media_rankings_keep_three_independent_numbered_lists(client):
         ("Anime B", 1), ("Manga A", 2), ("Anime A", 3), ("Manga B", 4),
         ("Romance Anime", 1), ("Romance Manga", 2),
     ]
+
+
+def test_placement_override_moves_titles_and_can_return_to_automatic(client):
+    general = add_manual(client, "Action Anime", genres=["Action"])
+    romance = add_manual(client, "Romance Manga", media_type="MANGA", genres=["Romance"])
+    set_split(client, True)
+
+    general_url = f"/api/entries/{general['id']}"
+    romance_url = f"/api/entries/{romance['id']}"
+    moved = client.patch(general_url, json={"romance_override": "ROMANCE"}).json()
+    assert (moved["category"], moved["rank_position"], moved["genres"]) == ("ROMANCE", 2, ["Action"])
+    moved = client.patch(romance_url, json={"romance_override": "NON_ROMANCE"}).json()
+    assert (moved["category"], moved["rank_position"], moved["genres"]) == ("NON_ROMANCE", 1, ["Romance"])
+
+    client.put("/api/settings", json={"separate_media_rankings": True}).raise_for_status()
+    assert entries_by_title(client)["Romance Manga"]["ranking_category"] == "MANGA"
+    assert client.patch(general_url, json={"genres": ["Drama"]}).json()["category"] == "ROMANCE"
+    automatic = client.patch(general_url, json={"romance_override": None}).json()
+    assert (automatic["ranking_category"], automatic["rank_position"]) == ("ANIME", 1)
 
 
 def test_split_default_off_uses_single_global_ranking(client):

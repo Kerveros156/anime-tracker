@@ -82,6 +82,7 @@ export default function EntryDetailModal({
   const [seasonsDraft, setSeasonsDraft] = useState(() => normalizeSeasonDrafts(entry.seasons))
   const [liked, setLiked] = useState(entry.liked_notes || '')
   const [disliked, setDisliked] = useState(entry.disliked_notes || '')
+  const [romanceOverride, setRomanceOverride] = useState(entry.romance_override ?? '')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState(null)
@@ -96,6 +97,7 @@ export default function EntryDetailModal({
     setSeasonsDraft(normalizeSeasonDrafts(entry.seasons))
     setLiked(entry.liked_notes || '')
     setDisliked(entry.disliked_notes || '')
+    setRomanceOverride(entry.romance_override ?? '')
     setError(null)
   }, [
     entry.id,
@@ -103,6 +105,7 @@ export default function EntryDetailModal({
     entry.user_completed,
     entry.liked_notes,
     entry.disliked_notes,
+    entry.romance_override,
     entry.seasons,
   ])
 
@@ -134,6 +137,7 @@ export default function EntryDetailModal({
   const notesChanged =
     (liked.trim() || '') !== (entry.liked_notes || '').trim() ||
     (disliked.trim() || '') !== (entry.disliked_notes || '').trim()
+  const placementChanged = Boolean(rankScope) && romanceOverride !== (entry.romance_override ?? '')
   const seasonsChanged =
     hasSeasons && seasonSnapshot(seasonsDraft) !== seasonSnapshot(baselineSeasons)
   const draftSeasonProgress = seasonsDraft.reduce((sum, season) => sum + Number(season.progress || 0), 0)
@@ -146,10 +150,10 @@ export default function EntryDetailModal({
     : progressLabel(entry)
   const headerCompleted = hasSeasons ? completed : Boolean(entry.user_completed)
   const hasChanges = hasSeasons
-    ? completed !== Boolean(entry.user_completed) || seasonsChanged || notesChanged
+    ? completed !== Boolean(entry.user_completed) || seasonsChanged || notesChanged || placementChanged
     : clampInt(progressDraft, 0, max) !== Number(entry.progress || 0) ||
       completed !== Boolean(entry.user_completed) ||
-      notesChanged
+      notesChanged || placementChanged
 
   const stepProgress = (delta) => {
     const next = clampInt(String(clampInt(progressDraft, 0, max) + delta), 0, max)
@@ -231,6 +235,7 @@ export default function EntryDetailModal({
       liked_notes: liked.trim() ? liked : null,
       disliked_notes: disliked.trim() ? disliked : null,
     }
+    if (placementChanged) payload.romance_override = romanceOverride || null
     if (hasSeasons) {
       payload.seasons = seasonsDraft.map((season) => ({
         anilist_id: season.anilist_id,
@@ -686,6 +691,21 @@ export default function EntryDetailModal({
                 Mark as completed
               </button>
             </div>
+          )}
+
+          {rankScope && (
+            <label className="mt-6 block max-w-xs">
+              <span className="mb-1.5 block text-[13px] font-semibold text-ink">Romance placement</span>
+              <select
+                className="field text-[13px]"
+                value={romanceOverride}
+                onChange={(event) => setRomanceOverride(event.target.value)}
+              >
+                <option value="">Automatic (use genre)</option>
+                <option value="NON_ROMANCE">General</option>
+                <option value="ROMANCE">Romance</option>
+              </select>
+            </label>
           )}
 
           <div className="mt-6 grid gap-4 sm:grid-cols-2">

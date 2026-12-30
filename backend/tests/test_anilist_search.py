@@ -709,11 +709,14 @@ def test_special_continuation_joins_franchise_but_side_story_specials_stay_separ
             related=[("SUMMARY", 1, "ANIME", "TV")],
         ),
     }
+    medias[3]["genres"] = ["Action", "Romance"]
 
     async def fake_graphql(query, variables, **kwargs):
         if "id_in" in query:
             ids = variables.get("ids") or []
             result = raw_page([medias[i] for i in ids if i in medias])
+        elif variables.get("genre_in") == ["Romance"]:
+            result = raw_page([medias[3]])
         else:
             result = raw_page([medias[1], medias[8], medias[7], medias[9]])
         if kwargs.get("cache_key"):
@@ -725,18 +728,21 @@ def test_special_continuation_joins_franchise_but_side_story_specials_stay_separ
     page = asyncio.run(anilist.search_anilist("show", "ANIME", per_page=8))
     results = page["results"]
     grouped = next(item for item in results if item["anilist_id"] == 1)
+    assert grouped["genres"] == ["Action"]
     assert grouped["season_ids"] == [1, 2, 3]
     assert grouped["total_units"] == 14
     assert [part["anilist_id"] for part in grouped["seasons"]] == [1, 2, 3]
     assert [part["format"] for part in grouped["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
     # The OVA, the side-story special and the recap film remain separate.
     assert {item["anilist_id"] for item in results} == {1, 7, 8, 9}
+    assert asyncio.run(anilist.search_anilist("show", "ANIME", genre="Romance"))["results"] == []
 
     monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
     response = client.post("/api/entries", json={"anilist_id": 3})
     assert response.status_code == 201, response.text
     entry = response.json()
     assert entry["anilist_id"] == 1
+    assert entry["category"] == "NON_ROMANCE"
     assert entry["total_units"] == 14
     assert [part["format"] for part in entry["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
 
@@ -767,6 +773,13 @@ def test_special_continuation_joins_franchise_but_side_story_specials_stay_separ
     assert finished["progress"] == 14
     assert finished["user_completed"] is True
     assert [part["format"] for part in finished["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
+
+    client.patch(f"/api/entries/{entry_id}", json={"romance_override": "ROMANCE"}).raise_for_status()
+    assert client.post("/api/sync/anilist").json()["updated"] == 1
+    refreshed = client.get("/api/entries").json()[0]
+    assert refreshed["category"] == "ROMANCE"
+    assert refreshed["genres"] == ["Action"]
+    assert refreshed["progress"] == 14
 
 
 def test_adding_after_search_reuses_cached_franchise_without_new_requests(client, monkeypatch):

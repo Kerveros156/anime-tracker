@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -77,6 +78,7 @@ class SeasonProgressUpdate(BaseModel):
 
 
 class EntryUpdate(BaseModel):
+    romance_override: Literal["ROMANCE", "NON_ROMANCE"] | None = None
     progress: int | None = Field(default=None, ge=0)
     user_completed: bool | None = None
     seasons: list[SeasonProgressUpdate] | None = None

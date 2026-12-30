@@ -33,6 +33,7 @@ _UPDATABLE_FIELDS = {
     "liked_notes",
     "disliked_notes",
     "genres",
+    "romance_override",
     "seasons",
 }
 
@@ -54,7 +55,7 @@ def is_romance_genres(genres: Any) -> bool:
     return any(str(genre).strip().casefold() == "romance" for genre in genres or [])
 
 
-def entry_category(media_type: str | None, genres: Any) -> str:
+def entry_category(genres: Any, romance_override: str | None = None) -> str:
     """Return the ranking bucket for an entry.
 
     When the Romance split is enabled, entries are ranked in two lists:
@@ -62,7 +63,8 @@ def entry_category(media_type: str | None, genres: Any) -> str:
     (everything else). Media type is irrelevant to the bucket.
     """
 
-    del media_type
+    if romance_override in CATEGORY_ORDER:
+        return romance_override
     return "ROMANCE" if is_romance_genres(genres) else "NON_ROMANCE"
 
 
@@ -92,7 +94,7 @@ def row_to_entry(
             data["genres"] = []
     elif not isinstance(raw_genres, list):
         data["genres"] = []
-    data["category"] = entry_category(data.get("media_type"), data.get("genres"))
+    data["category"] = entry_category(data["genres"], data.get("romance_override"))
     data["overall_rank_position"] = data.get("rank_position")
     data["ranking_category"] = data["category"] if romance_mode else None
     if romance_mode and data.get("category_rank") is not None:
@@ -488,11 +490,7 @@ def find_entry_by_title(conn: sqlite3.Connection, title: str) -> dict[str, Any] 
 
 
 def _row_category(row: sqlite3.Row) -> str:
-    try:
-        genres = json.loads(row["genres"] or "[]")
-    except (TypeError, ValueError):
-        genres = []
-    return entry_category(row["media_type"], genres)
+    return entry_category(row["genres"], row["romance_override"])
 
 
 def _normalize_global_ranks(conn: sqlite3.Connection) -> list[int]:
@@ -515,7 +513,7 @@ def _normalize_category_ranks(conn: sqlite3.Connection) -> dict[str, list[int]]:
     """Keep both split layouts contiguous, using the General order for media ranks."""
 
     rows = conn.execute(
-        "SELECT id, category_rank, media_rank, media_type, genres FROM media_entries "
+        "SELECT id, category_rank, media_rank, media_type, genres, romance_override FROM media_entries "
         "ORDER BY (category_rank IS NULL), category_rank ASC, id ASC"
     ).fetchall()
     per_category: dict[str, list[int]] = {category: [] for category in CATEGORY_ORDER}
@@ -541,7 +539,7 @@ def _reset_category_ranks_from_global(conn: sqlite3.Connection) -> dict[str, int
     """Assign each category's ranks from the current global order, preserving it."""
 
     rows = conn.execute(
-        "SELECT id, media_type, genres FROM media_entries "
+        "SELECT id, genres, romance_override FROM media_entries "
         "ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
     ).fetchall()
     counts = {category: 0 for category in CATEGORY_ORDER}
@@ -590,7 +588,7 @@ def move_entry_to_rank(conn: sqlite3.Connection, entry_id: int, target_rank: int
     options = ranking_options(conn)
     if options["romance_mode"]:
         row = conn.execute(
-            "SELECT id, media_type, genres FROM media_entries WHERE id = ?", (int(entry_id),)
+            "SELECT id, media_type, genres, romance_override FROM media_entries WHERE id = ?", (int(entry_id),)
         ).fetchone()
         if not row:
             raise NotFoundError(f"Entry #{entry_id} was not found.")
@@ -860,10 +858,10 @@ def _apply_update(
     updates: dict[str, Any] = {}
     options = ranking_options(conn)
     romance_mode = options["romance_mode"]
-    old_category = existing.get("category") or entry_category(
-        existing.get("media_type"), existing.get("genres")
-    )
-    new_category = old_category
+    genres = existing.get("genres")
+    romance_override = fields.get("romance_override", existing.get("romance_override"))
+    if "romance_override" in fields:
+        updates["romance_override"] = romance_override
 
     if "title" in fields and fields["title"] is not None:
         title = " ".join(str(fields["title"]).split())
@@ -921,11 +919,10 @@ def _apply_update(
                 genres = parsed if isinstance(parsed, list) else [genres]
             except ValueError:
                 genres = [g.strip() for g in genres.split(",") if g.strip()]
-        clean_genres = [str(g) for g in genres][:20]
-        updates["genres"] = json.dumps(clean_genres, ensure_ascii=False)
-        new_category = entry_category(existing.get("media_type"), clean_genres)
+        genres = [str(g) for g in genres][:20]
+        updates["genres"] = json.dumps(genres, ensure_ascii=False)
 
-    if romance_mode and new_category != old_category:
+    if romance_mode and entry_category(genres, romance_override) != existing["category"]:
         updates["category_rank"] = None
 
     existing_seasons = existing.get("seasons") or []
@@ -1119,9 +1116,7 @@ def _write_refreshed_media(
         )
 
     leaked_genres = media.get("genres") or []
-    new_category = entry_category(
-        existing.get("media_type") or media.get("media_type"), leaked_genres
-    )
+    new_category = entry_category(leaked_genres, existing.get("romance_override"))
     category_rank = existing.get("category_rank")
     if romance_mode and new_category != existing.get("category"):
         category_rank = None

@@ -932,12 +932,6 @@ def _aggregate_tv_group(
     known_latest = [v for v in latest_values if isinstance(v, int)]
     latest_aired_unit = sum(known_latest) if known_latest else None
 
-    genres: list[str] = []
-    for media in normalized:
-        for genre in media.get("genres") or []:
-            if genre not in genres:
-                genres.append(genre)
-
     seasons = [
         {
             "anilist_id": media["anilist_id"],
@@ -965,7 +959,6 @@ def _aggregate_tv_group(
             "next_airing_at": next_airing_at,
             "next_airing_episode": next_airing_episode,
             "next_release": next_release,
-            "genres": genres,
             "season_count": len(normalized),
             "season_ids": linked,
             "seasons": seasons,
@@ -1361,6 +1354,10 @@ async def search_anilist(
     if page_number == 1:
         await _expand_tv_season_graph(raw_media)
         collapsed = _collapse_tv_seasons(page["results"], raw_media)
+        if genre_value:
+            collapsed = [item for item in collapsed if genre_value in item["genres"]]
+        if exclude_value:
+            collapsed = [item for item in collapsed if exclude_value not in item["genres"]]
         if query_text:
             collapsed = _rank_search_results(collapsed, raw_media, query_text)
         page["results"] = collapsed[:page_size]

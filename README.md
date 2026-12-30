@@ -90,6 +90,8 @@ Saved models live in Ollama's own models folder and are shared with other Ollama
   collection under two independent rankings, **General** and **Romance**. The Romance
   filter groups romance anime and manga, while Anime and Manga show their General titles.
   The same category filters are available in Status and when searching to add titles.
+  Open a title and set **Romance placement** to **General** or **Romance** to override its
+  genre, or choose **Automatic** to follow its genre again.
 - **Split the General ranking** with **Rank Anime and Manga separately**. This option is
   off by default. When enabled with the Romance category, Anime, Manga, and Romance each
   have their own numbered ranking starting at #1.
