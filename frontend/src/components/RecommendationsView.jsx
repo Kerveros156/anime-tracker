@@ -142,11 +142,11 @@ function RecommendationCard({ rec, index, adding, onAdd }) {
         />
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-night via-night/40 to-transparent" />
         <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
-          <span className={cn('chip px-2 py-1 text-[10px] shadow-chip', mediaClass(rec.media_type))}>
+          <span className={cn('rec-badge chip px-2 py-1 text-[10px] shadow-chip', mediaClass(rec.media_type))}>
             {mediaLabel(rec.media_type)}
           </span>
           {rec.status && (
-            <span className={cn('chip px-2 py-1 text-[10px] shadow-chip', statusClass(rec.status))}>
+            <span className={cn('rec-badge chip px-2 py-1 text-[10px] shadow-chip', statusClass(rec.status))}>
               {statusLabel(rec.status)}
             </span>
           )}

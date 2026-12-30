@@ -295,7 +295,7 @@ export default function SettingsModal({
               </div>
             </div>
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="mt-4 flex flex-wrap justify-center gap-3">
               {THEMES.map((theme) => {
                 const active = theme.id === activeTheme
                 return (
@@ -305,7 +305,7 @@ export default function SettingsModal({
                     onClick={() => onThemeChange?.(theme.id)}
                     aria-pressed={active}
                     className={cn(
-                      'group overflow-hidden rounded-2xl border-[1.5px] p-1.5 text-left transition-all',
+                      'group w-full overflow-hidden rounded-2xl border-[1.5px] p-1.5 text-left transition-all sm:w-[calc((100%-1.5rem)/3)]',
                       active
                         ? 'border-ink bg-paper-100 shadow-nav'
                         : 'border-ink/20 bg-paper-50 hover:border-ink hover:bg-paper-100',
