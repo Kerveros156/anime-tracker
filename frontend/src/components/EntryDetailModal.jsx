@@ -20,9 +20,11 @@ import {
   cn,
   computeBehind,
   formatUnixDate,
+  groupLabel,
   mediaClass,
   mediaLabel,
   nextAiringInfo,
+  partKindLabel,
   progressLabel,
   statusClass,
   statusLabel,
@@ -35,6 +37,7 @@ function normalizeSeasonDrafts(seasons) {
   return seasons.map((season, index) => ({
     anilist_id: season.anilist_id,
     title: season.title || `Season ${index + 1}`,
+    format: String(season.format || 'TV').toUpperCase() === 'MOVIE' ? 'MOVIE' : 'TV',
     episodes:
       season.episodes != null && Number.isFinite(Number(season.episodes))
         ? Number(season.episodes)
@@ -46,6 +49,10 @@ function normalizeSeasonDrafts(seasons) {
     progress: Math.max(0, Number(season.progress) || 0),
     completed: Boolean(season.completed),
   }))
+}
+
+function episodeWord(count) {
+  return Number(count) === 1 ? 'episode' : 'episodes'
 }
 
 function seasonSnapshot(seasons) {
@@ -296,10 +303,10 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 <span className={cn('chip', statusClass(entry.status))}>{statusLabel(entry.status)}</span>
                 {entry.season_ids?.length > 1 && (
                   <span
-                    title="Episode total and progress cover every linked TV season"
+                    title="Episode total and progress cover every linked season and movie"
                     className="chip border border-brand-600/30 bg-brand-50 text-brand-800"
                   >
-                    {entry.season_ids.length} seasons grouped
+                    {groupLabel(entry.seasons, entry.season_ids.length)} grouped
                   </span>
                 )}
                 {headerCompleted && (
@@ -369,11 +376,11 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-500">
-                    Seasons
+                    Seasons &amp; movies
                   </div>
                 </div>
                 <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
-                  {seasonsDraft.filter((season) => season.completed).length} / {seasonsDraft.length} seasons seen
+                  {seasonsDraft.filter((season) => season.completed).length} / {seasonsDraft.length} watched
                 </span>
               </div>
 
@@ -381,9 +388,14 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 {seasonsDraft.map((season, index) => {
                   const unlocked = index === 0 || seasonsDraft[index - 1]?.completed
                   const episodes = season.episodes
-                  const fallbackTitle = `season ${index + 1}`
+                  const kindLabel = partKindLabel(season, index, seasonsDraft)
+                  const isMovie = kindLabel === 'Movie'
+                  const seasonNumber = isMovie ? null : Number(kindLabel.replace(/\D/g, '')) || index + 1
+                  const fallbackTitle = kindLabel.toLowerCase()
                   const showTitle =
-                    season.title && season.title.toLowerCase() !== fallbackTitle.toLowerCase()
+                    season.title &&
+                    season.title.toLowerCase() !== fallbackTitle &&
+                    season.title.toLowerCase() !== `season ${index + 1}`
                   return (
                     <div
                       key={season.anilist_id ?? index}
@@ -407,7 +419,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                                 : 'border-ink/15 bg-paper-100 text-ink-400',
                           )}
                         >
-                          {season.completed ? <Check size={13} strokeWidth={3} /> : index + 1}
+                          {season.completed ? <Check size={13} strokeWidth={3} /> : isMovie ? 'M' : seasonNumber}
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-baseline gap-x-1.5">
@@ -417,7 +429,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                                 unlocked ? 'text-ink' : 'text-ink-400',
                               )}
                             >
-                              Season {index + 1}
+                              {kindLabel}
                             </span>
                             {showTitle && (
                               <span
@@ -438,10 +450,10 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                           >
                             {unlocked
                               ? episodes != null && episodes > 0
-                                ? `${season.progress} / ${episodes} episodes`
-                                : `${season.progress} episodes seen`
+                                ? `${season.progress} / ${episodes} ${episodeWord(episodes)}`
+                                : `${season.progress} ${episodeWord(season.progress)} seen`
                               : episodes != null && episodes > 0
-                                ? `${episodes} episodes`
+                                ? `${episodes} ${episodeWord(episodes)}`
                                 : null}
                           </div>
                         </div>
@@ -451,7 +463,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                             type="button"
                             role="checkbox"
                             aria-checked={season.completed}
-                            aria-label={`Seen Season ${index + 1}`}
+                            aria-label={`Seen ${kindLabel}`}
                             onClick={() => toggleSeasonCompleted(index, !season.completed)}
                             className={cn(
                               'inline-flex h-8 items-center gap-1.5 rounded-lg border-[1.5px] px-2.5 text-[11.5px] font-semibold transition-all',
@@ -485,7 +497,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                             type="button"
                             onClick={() => setSeasonProgress(index, season.progress - 1)}
                             disabled={season.progress <= 0}
-                            aria-label={`Decrease Season ${index + 1} episodes seen`}
+                            aria-label={`Decrease ${kindLabel} episodes seen`}
                             className="icon-btn h-8 w-8"
                           >
                             <Minus size={13} />
@@ -498,20 +510,20 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                             onChange={(event) =>
                               setSeasonProgress(index, event.target.value.replace(/[^\d]/g, ''))
                             }
-                            aria-label={`Season ${index + 1} episodes seen`}
+                            aria-label={`${kindLabel} episodes seen`}
                             className="h-8 w-16 rounded-lg border-[1.5px] border-ink/25 bg-paper-50 text-center text-[12.5px] font-bold tabular-nums text-ink transition-colors focus:border-brand-600 focus:bg-[var(--field-focus-bg)]"
                           />
                           <button
                             type="button"
                             onClick={() => setSeasonProgress(index, season.progress + 1)}
                             disabled={episodes != null && season.progress >= episodes}
-                            aria-label={`Increase Season ${index + 1} episodes seen`}
+                            aria-label={`Increase ${kindLabel} episodes seen`}
                             className="icon-btn h-8 w-8"
                           >
                             <Plus size={13} />
                           </button>
                           <span className="text-[11.5px] text-ink-500">
-                            {episodes != null ? `of ${episodes} episodes` : 'episodes seen'}
+                            {episodes != null ? `of ${episodes} ${episodeWord(episodes)}` : 'episodes seen'}
                           </span>
                           {episodes != null && episodes > 0 && (
                             <span className="ml-auto hidden h-1.5 w-20 overflow-hidden rounded-full bg-paper-200 sm:block">

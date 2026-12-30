@@ -124,10 +124,12 @@ def _clean_seasons(values: Any) -> list[dict[str, Any]]:
         if episodes is not None and episodes > 0 and progress >= episodes:
             completed = True
         title = str(raw.get("title") or "").strip() or f"Season {index + 1}"
+        season_format = "MOVIE" if str(raw.get("format") or "").upper() == "MOVIE" else "TV"
         result.append(
             {
                 "anilist_id": season_id,
                 "title": title,
+                "format": season_format,
                 "episodes": episodes,
                 "latest_aired_unit": latest,
                 "season_year": _maybe_int(raw.get("season_year")),
@@ -867,7 +869,23 @@ def _write_refreshed_media(
                 previous_completed = bool(season["completed"])
             seasons_payload = carried
         else:
-            seasons_payload = _initialize_season_progress(base, progress, user_completed)
+            # A legacy single-season row marked complete only means that first
+            # part was seen, not every newly discovered sequel/movie. Map its
+            # progress onto the checklist and at most complete the root part.
+            seasons_payload = _initialize_season_progress(base, progress, False)
+            if (
+                user_completed
+                and seasons_payload
+                and int(anilist_id) == int(seasons_payload[0]["anilist_id"])
+            ):
+                first = seasons_payload[0]
+                if not first["completed"]:
+                    first["progress"] = (
+                        first.get("episodes")
+                        or first.get("latest_aired_unit")
+                        or first["progress"]
+                    )
+                    first["completed"] = True
         progress = sum(int(season["progress"]) for season in seasons_payload)
         user_completed = bool(seasons_payload) and all(
             bool(season["completed"]) for season in seasons_payload

@@ -23,6 +23,10 @@ def raw_media(
     year=2013,
     related=(),
     episodes=None,
+    english=None,
+    synonyms=(),
+    popularity=1000,
+    status="FINISHED",
 ):
     relations = []
     for relation_type, node_id, node_type, node_format in related:
@@ -36,7 +40,12 @@ def raw_media(
         episodes = 25 if media_type == "ANIME" else None
     return {
         "id": media_id,
-        "title": {"romaji": title, "english": title, "userPreferred": title},
+        "title": {
+            "romaji": title,
+            "english": english if english is not None else title,
+            "userPreferred": title,
+        },
+        "synonyms": list(synonyms),
         "coverImage": {
             "extraLarge": f"https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx{media_id}.jpg",
             "large": f"https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx{media_id}.jpg",
@@ -44,13 +53,13 @@ def raw_media(
         },
         "type": media_type,
         "format": fmt,
-        "status": "FINISHED",
+        "status": status,
         "episodes": episodes,
         "chapters": None if media_type == "ANIME" else 100,
         "volumes": None,
         "genres": ["Action"],
         "averageScore": 80,
-        "popularity": 1000,
+        "popularity": popularity,
         "seasonYear": year,
         "description": "desc",
         "relations": {"edges": relations},
@@ -384,3 +393,214 @@ def test_season_checklist_unlocks_and_aggregates(client, monkeypatch):
     assert listed["progress"] == 29
     assert [s["progress"] for s in listed["seasons"]] == [25, 4, 0]
     assert [s["completed"] for s in listed["seasons"]] == [True, False, False]
+
+def test_search_ranks_title_matches_above_synonym_only_short(client, monkeypatch):
+    main = raw_media(
+        1,
+        "Kimetsu no Yaiba",
+        english="Demon Slayer: Kimetsu no Yaiba",
+        popularity=1_000_000,
+        related=[("SEQUEL", 2, "ANIME", "MOVIE")],
+    )
+    movie = raw_media(
+        2,
+        "Kimetsu no Yaiba Movie",
+        english="Demon Slayer: The Movie",
+        fmt="MOVIE",
+        episodes=1,
+        year=2020,
+        popularity=500_000,
+        related=[("PREQUEL", 1, "ANIME", "TV")],
+    )
+    short = raw_media(
+        9,
+        "Onigiri",
+        fmt="TV_SHORT",
+        year=2016,
+        synonyms=["Demon Cutter", "Demon Slayer"],
+        popularity=9_000,
+    )
+
+    async def fake_graphql(query, variables, **kwargs):
+        return raw_page([short, movie, main])
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+    page = asyncio.run(anilist.search_anilist("demon slayer", per_page=8))
+
+    assert [item["anilist_id"] for item in page["results"]] == [1, 9]
+    grouped = page["results"][0]
+    assert grouped["season_ids"] == [1, 2]
+    assert grouped["total_units"] == 26
+    assert [part["format"] for part in grouped["seasons"]] == ["TV", "MOVIE"]
+
+
+def test_movie_continuation_joins_franchise_and_status(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            related=[("SEQUEL", 2, "ANIME", "MOVIE")],
+        ),
+        2: raw_media(
+            2,
+            "Show Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2014,
+            related=[("PREQUEL", 1, "ANIME", "TV"), ("SEQUEL", 3, "ANIME", "TV")],
+        ),
+        3: raw_media(
+            3,
+            "Show Season 2",
+            episodes=10,
+            year=2015,
+            status="NOT_YET_RELEASED",
+            related=[("PREQUEL", 2, "ANIME", "MOVIE")],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    created = client.post("/api/entries", json={"anilist_id": 1}).json()
+    entry_id = created["id"]
+    # The announced season keeps the franchise status accurate and stays
+    # linked for duplicate checks, but is not a required checklist item yet.
+    assert created["total_units"] == 13
+    assert created["latest_aired_unit"] == 13
+    assert created["status"] == "RELEASING"
+    assert created["season_ids"] == [1, 2, 3]
+    assert [part["format"] for part in created["seasons"]] == ["TV", "MOVIE"]
+    assert [part["episodes"] for part in created["seasons"]] == [12, 1]
+    assert len(created["seasons"]) == 2
+
+    # The film stays locked until the first season is done.
+    locked = client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 2, "progress": 1, "completed": True}]},
+    ).json()
+    assert locked["progress"] == 0
+    assert [part["completed"] for part in locked["seasons"]] == [False, False]
+
+    first_done = client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 1, "progress": 12, "completed": True}]},
+    ).json()
+    assert first_done["progress"] == 12
+    unlocked = client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 2, "progress": 1, "completed": True}]},
+    ).json()
+    assert unlocked["progress"] == 13
+    assert unlocked["user_completed"] is True
+    assert [part["completed"] for part in unlocked["seasons"]] == [True, True]
+
+
+def test_alternative_movie_and_tv_arc_count_once(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=26,
+            year=2019,
+            related=[
+                ("SEQUEL", 2, "ANIME", "MOVIE"),
+                ("SEQUEL", 3, "ANIME", "TV"),
+            ],
+        ),
+        2: raw_media(
+            2,
+            "Show Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2020,
+            related=[
+                ("PREQUEL", 1, "ANIME", "TV"),
+                ("SEQUEL", 4, "ANIME", "TV"),
+                ("ALTERNATIVE", 3, "ANIME", "TV"),
+            ],
+        ),
+        3: raw_media(
+            3,
+            "Show Arc (TV)",
+            episodes=7,
+            year=2021,
+            related=[
+                ("PREQUEL", 1, "ANIME", "TV"),
+                ("SEQUEL", 4, "ANIME", "TV"),
+                ("ALTERNATIVE", 2, "ANIME", "MOVIE"),
+            ],
+        ),
+        4: raw_media(
+            4,
+            "Show Season 2",
+            episodes=11,
+            year=2022,
+            related=[
+                ("PREQUEL", 2, "ANIME", "MOVIE"),
+                ("PREQUEL", 3, "ANIME", "TV"),
+            ],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    entry = client.post("/api/entries", json={"anilist_id": 1}).json()
+    # The alternative film is still linked for duplicate detection, but only
+    # the expanded TV arc is counted in the checklist.
+    assert entry["season_ids"] == [1, 2, 3, 4]
+    assert [part["anilist_id"] for part in entry["seasons"]] == [1, 3, 4]
+    assert [part["format"] for part in entry["seasons"]] == ["TV", "TV", "TV"]
+    assert entry["total_units"] == 44
+    assert len(entry["seasons"]) == 3
+
+
+def test_legacy_completed_entry_only_completes_root_part(client, monkeypatch):
+    medias = _season_chain(2)
+    medias[1]["episodes"] = 25
+    medias[2]["episodes"] = 12
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO media_entries (
+                anilist_id, title, media_type, status, total_units,
+                latest_aired_unit, progress, user_completed, rank_position
+            ) VALUES (1, 'Show', 'ANIME', 'FINISHED', 25, 25, 25, 1, 1)
+            """
+        )
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    rows = client.get("/api/entries").json()
+    assert [season["progress"] for season in rows[0]["seasons"]] == [25, 0]
+    assert [season["completed"] for season in rows[0]["seasons"]] == [True, False]
+    assert rows[0]["progress"] == 25
+    assert rows[0]["user_completed"] is False
+
+
+def test_adding_continuation_movie_groups_into_its_franchise(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            related=[("SEQUEL", 2, "ANIME", "MOVIE")],
+        ),
+        2: raw_media(
+            2,
+            "Show Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2014,
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    created = client.post("/api/entries", json={"anilist_id": 2})
+    assert created.status_code == 201, created.text
+    entry = created.json()
+    assert entry["anilist_id"] == 1
+    assert entry["total_units"] == 13
+    assert entry["season_ids"] == [1, 2]
+    assert [part["format"] for part in entry["seasons"]] == ["TV", "MOVIE"]
+
+    duplicate = client.post("/api/entries", json={"anilist_id": 1})
+    assert duplicate.status_code == 409

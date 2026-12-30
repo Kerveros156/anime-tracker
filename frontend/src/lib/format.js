@@ -76,6 +76,35 @@ export function unitsSummary(type, count) {
   return `${count} ${count === 1 ? units.long.replace(/s$/, '') : units.long}`
 }
 
+export function isMoviePart(part) {
+  return part?.format === 'MOVIE'
+}
+
+export function groupCounts(parts) {
+  const list = Array.isArray(parts) ? parts : []
+  const movies = list.filter((part) => isMoviePart(part)).length
+  return { total: list.length, seasons: list.length - movies, movies }
+}
+
+export function groupLabel(parts, fallbackCount = 0) {
+  const counts = groupCounts(parts)
+  const total = counts.total || Number(fallbackCount) || 0
+  if (total < 2) return ''
+  if (!counts.total) return `${total} seasons`
+  if (counts.movies === 0) return `${counts.total} ${counts.total === 1 ? 'season' : 'seasons'}`
+  if (counts.seasons === 0) return `${counts.total} ${counts.total === 1 ? 'movie' : 'movies'}`
+  return `${counts.seasons} ${counts.seasons === 1 ? 'season' : 'seasons'} · ${counts.movies} ${counts.movies === 1 ? 'movie' : 'movies'}`
+}
+
+export function partKindLabel(part, index, parts) {
+  if (isMoviePart(part)) return 'Movie'
+  const list = Array.isArray(parts) ? parts : []
+  const seasonNumber = list
+    .slice(0, index + 1)
+    .filter((item) => !isMoviePart(item)).length
+  return `Season ${seasonNumber || index + 1}`
+}
+
 export function computeBehind(entry) {
   if (entry.latest_aired_unit == null) return 0
   return Math.max(0, Number(entry.latest_aired_unit) - Number(entry.progress || 0))

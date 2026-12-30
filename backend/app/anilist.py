@@ -51,6 +51,7 @@ MEDIA_FIELDS = """
 fragment MediaFields on Media {
   id
   title { romaji english native userPreferred }
+  synonyms
   coverImage { extraLarge large medium color }
   type
   format
@@ -312,38 +313,53 @@ def _normalize_page(page: dict) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+GROUPABLE_FORMATS = {"TV", "MOVIE"}
+
+
 def _is_tv_anime(raw: dict[str, Any]) -> bool:
-    return raw.get("type") == "ANIME" and (raw.get("format") or "") == "TV"
+    """Whether a media node belongs to a grouped TV/movie franchise."""
+
+    return raw.get("type") == "ANIME" and (raw.get("format") or "") in GROUPABLE_FORMATS
 
 
-def _tv_season_graph(raw_media: dict[int, dict[str, Any]]) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
-    """Return undirected TV-season neighbours and directed prequel links."""
+def _franchise_graph(
+    raw_media: dict[int, dict[str, Any]],
+) -> tuple[dict[int, set[int]], dict[int, set[int]], dict[int, set[int]]]:
+    """Return undirected neighbours, directed prequels and alternative links.
 
-    tv_ids = {mid for mid, raw in raw_media.items() if _is_tv_anime(raw)}
-    neighbours: dict[int, set[int]] = {mid: set() for mid in tv_ids}
-    prequels: dict[int, set[int]] = {mid: set() for mid in tv_ids}
-    for mid in tv_ids:
+    PREQUEL/SEQUEL relations connect TV seasons and story-continuation movies.
+    ALTERNATIVE relations mark two versions of the same story (for example a
+    film and its expanded TV arc) so the group only counts one of them.
+    """
+
+    groupable = {mid for mid, raw in raw_media.items() if _is_tv_anime(raw)}
+    neighbours: dict[int, set[int]] = {mid: set() for mid in groupable}
+    prequels: dict[int, set[int]] = {mid: set() for mid in groupable}
+    alternatives: dict[int, set[int]] = {mid: set() for mid in groupable}
+    for mid in groupable:
         edges = ((raw_media.get(mid) or {}).get("relations") or {}).get("edges") or []
         for edge in edges:
             if not isinstance(edge, dict):
                 continue
             relation = str(edge.get("relationType") or "").upper()
-            if relation not in SEASON_RELATIONS:
-                continue
             node = edge.get("node") or {}
             try:
                 nid = int(node.get("id"))
             except (TypeError, ValueError):
                 continue
-            if nid == mid or nid not in tv_ids or not _is_tv_anime(node):
+            if nid == mid or nid not in groupable:
                 continue
-            neighbours[mid].add(nid)
-            neighbours[nid].add(mid)
-            if relation == "SEQUEL":
-                prequels[nid].add(mid)
-            else:  # PREQUEL: nid comes before mid
-                prequels[mid].add(nid)
-    return neighbours, prequels
+            if relation in SEASON_RELATIONS:
+                neighbours[mid].add(nid)
+                neighbours[nid].add(mid)
+                if relation == "SEQUEL":
+                    prequels[nid].add(mid)
+                else:  # PREQUEL: nid comes before mid
+                    prequels[mid].add(nid)
+            elif relation == "ALTERNATIVE":
+                alternatives[mid].add(nid)
+                alternatives[nid].add(mid)
+    return neighbours, prequels, alternatives
 
 
 def _missing_tv_neighbours(raw_media: dict[int, dict[str, Any]]) -> list[int]:
@@ -375,11 +391,11 @@ async def _expand_tv_season_graph(
     max_extra: int = 50,
     force_refresh: bool = False,
 ) -> None:
-    """Fill in linked TV seasons missing from the search page.
+    """Fill in linked TV seasons / movies missing from the search page.
 
     A search for a specific season (e.g. "Season 3") may not return season 1.
     Following PREQUEL/SEQUEL links one batched request at a time lets us find
-    the true root title and count all TV seasons accurately. Failures are
+    the true root title and count all linked parts accurately. Failures are
     ignored so a search never breaks because of this enrichment.
     """
 
@@ -434,16 +450,73 @@ def _season_year(raw_media: dict[int, dict[str, Any]], mid: int) -> int:
     return year if isinstance(year, int) else 9999
 
 
-def _tv_season_component(
+def _preferred_version(raw_media: dict[int, dict[str, Any]], member_ids: set[int]) -> int:
+    """Pick one canonical version among ALTERNATIVE-linked entries.
+
+    TV versions win over films because they usually expand the same story;
+    longer versions win next, then earlier releases, then the lower id.
+    """
+
+    def key(mid: int) -> tuple[int, int, int, int, int]:
+        raw = raw_media.get(mid) or {}
+        is_movie = str(raw.get("format") or "").upper() == "MOVIE"
+        unreleased = (
+            1 if str(raw.get("status") or "").upper() == "NOT_YET_RELEASED" else 0
+        )
+        episodes = _positive_int(raw.get("episodes")) or 0
+        return (
+            1 if is_movie else 0,
+            unreleased,
+            -episodes,
+            _season_year(raw_media, mid),
+            mid,
+        )
+
+    return min(member_ids, key=key)
+
+
+def _order_franchise(
+    raw_media: dict[int, dict[str, Any]],
+    members: set[int],
+    prequels: dict[int, set[int]],
+) -> list[int]:
+    """Topologically order franchise parts, breaking ties by year then id."""
+
+    def sort_key(mid: int) -> tuple[int, int]:
+        return (_season_year(raw_media, mid), mid)
+
+    previous = {
+        mid: {prev for prev in prequels.get(mid, ()) if prev in members and prev != mid}
+        for mid in members
+    }
+    ordered: list[int] = []
+    remaining = set(members)
+    while remaining:
+        ready = [mid for mid in remaining if not (previous[mid] & remaining)]
+        if not ready:
+            ready = list(remaining)
+        choice = min(ready, key=sort_key)
+        ordered.append(choice)
+        remaining.remove(choice)
+    return ordered
+
+
+def _franchise_component(
     raw_media: dict[int, dict[str, Any]],
     start_id: int,
     neighbours: dict[int, set[int]] | None = None,
     prequels: dict[int, set[int]] | None = None,
-) -> tuple[int, list[int]] | None:
-    """Return ``(canonical_root_id, ordered_member_ids)`` for a TV season chain."""
+    alternatives: dict[int, set[int]] | None = None,
+) -> tuple[int, list[int], list[int]] | None:
+    """Return ``(root_id, ordered_canonical_ids, all_linked_ids)``.
 
-    if neighbours is None or prequels is None:
-        neighbours, prequels = _tv_season_graph(raw_media)
+    Connected TV seasons and sequel/pre-sequel films form one component.
+    ALTERNATIVE-linked versions inside it are collapsed to one canonical part,
+    while ``all_linked_ids`` still contains every member for duplicate checks.
+    """
+
+    if neighbours is None or prequels is None or alternatives is None:
+        neighbours, prequels, alternatives = _franchise_graph(raw_media)
     if start_id not in neighbours:
         return None
     members: set[int] = set()
@@ -456,26 +529,91 @@ def _tv_season_component(
         stack.extend(neighbours.get(node, ()))
     if not members:
         return None
-    roots = [mid for mid in members if not (prequels.get(mid, set()) & members)]
-    candidates = roots or list(members)
-    root = min(candidates, key=lambda mid: (_season_year(raw_media, mid), mid))
-    ordered = sorted(members, key=lambda mid: (_season_year(raw_media, mid), mid))
-    return root, ordered
+
+    class_of: dict[int, int] = {}
+    for mid in sorted(members):
+        if mid in class_of:
+            continue
+        version_class: set[int] = set()
+        stack = [mid]
+        while stack:
+            node = stack.pop()
+            if node in version_class:
+                continue
+            version_class.add(node)
+            for alt in alternatives.get(node, ()):
+                if alt in members and alt not in version_class:
+                    stack.append(alt)
+        representative = _preferred_version(raw_media, version_class)
+        for node in version_class:
+            class_of[node] = representative
+
+    effective_prequels: dict[int, set[int]] = {}
+    for mid in members:
+        rep = class_of[mid]
+        effective_prequels.setdefault(rep, set())
+        for prev in prequels.get(mid, ()):
+            if prev in class_of and class_of[prev] != rep:
+                effective_prequels[rep].add(class_of[prev])
+    canonical = set(effective_prequels)
+    # Announced-but-unreleased sequels stay linked for duplicate detection and
+    # keep the franchise status accurate, but they are not required watch list
+    # items (you cannot watch them yet, so they must not block completion).
+    released = {
+        rep
+        for rep in canonical
+        if str((raw_media.get(rep) or {}).get("status") or "").upper()
+        != "NOT_YET_RELEASED"
+    }
+    if released:
+        canonical = released
+    ordered = _order_franchise(raw_media, canonical, effective_prequels)
+    root = ordered[0]
+    return root, ordered, sorted(members)
 
 
-_GROUP_STATUS_PRIORITY = ("RELEASING", "HIATUS", "NOT_YET_RELEASED", "CANCELLED")
+def _merged_franchise_status(
+    raw_media: dict[int, dict[str, Any]],
+    normalized: list[dict[str, Any]],
+    linked_ids: list[int],
+) -> str:
+    """Derive one airing status across canonical parts and linked future ones."""
+
+    statuses = {m.get("status") for m in normalized}
+    for mid in linked_ids:
+        raw = raw_media.get(mid)
+        if not isinstance(raw, dict):
+            continue
+        value = str(raw.get("status") or "").upper()
+        if value in {"RELEASING", "FINISHED", "NOT_YET_RELEASED", "HIATUS", "CANCELLED"}:
+            statuses.add(value)
+    if "RELEASING" in statuses:
+        return "RELEASING"
+    if "HIATUS" in statuses:
+        return "HIATUS"
+    if "NOT_YET_RELEASED" in statuses:
+        # Earlier parts aired and more are still coming.
+        return (
+            "RELEASING"
+            if statuses - {"NOT_YET_RELEASED", "CANCELLED"}
+            else "NOT_YET_RELEASED"
+        )
+    if "CANCELLED" in statuses:
+        return "CANCELLED"
+    return "FINISHED"
 
 
 def _aggregate_tv_group(
     raw_media: dict[int, dict[str, Any]],
     member_ids: list[int],
     root_id: int,
+    linked_ids: list[int] | None = None,
 ) -> dict[str, Any] | None:
-    """Build one franchise metadata dict from several TV seasons.
+    """Build one franchise metadata dict from linked TV seasons and films.
 
-    The root season supplies title, cover, year and genres; episode totals,
+    The root part supplies title, cover, year and genres; episode totals,
     latest aired count, status and next-airing info are merged across every
-    season so progress and completion work for the whole franchise.
+    canonical part so progress and completion work for the whole franchise.
     """
 
     normalized: list[dict[str, Any]] = []
@@ -492,7 +630,10 @@ def _aggregate_tv_group(
 
     root_media = next((m for m in normalized if m["anilist_id"] == root_id), normalized[0])
     rep = dict(root_media)
+    linked = sorted({int(mid) for mid in (linked_ids or [])} | {m["anilist_id"] for m in normalized})
+    status = _merged_franchise_status(raw_media, normalized, linked)
     if len(normalized) < 2:
+        rep["status"] = status
         return rep
 
     totals = [m.get("total_units") for m in normalized]
@@ -501,18 +642,6 @@ def _aggregate_tv_group(
     latest_values = [m.get("latest_aired_unit") for m in normalized]
     known_latest = [v for v in latest_values if isinstance(v, int)]
     latest_aired_unit = sum(known_latest) if known_latest else None
-
-    statuses = {m.get("status") for m in normalized}
-    if "RELEASING" in statuses:
-        status = "RELEASING"
-    elif "HIATUS" in statuses:
-        status = "HIATUS"
-    elif "NOT_YET_RELEASED" in statuses:
-        status = "NOT_YET_RELEASED"
-    elif "CANCELLED" in statuses:
-        status = "CANCELLED"
-    else:
-        status = "FINISHED"
 
     # Cumulative episode numbers stay meaningful across the whole franchise.
     next_airing_at: int | None = None
@@ -541,6 +670,7 @@ def _aggregate_tv_group(
         {
             "anilist_id": media["anilist_id"],
             "title": media["title"],
+            "format": "MOVIE" if (media.get("format") or "").upper() == "MOVIE" else "TV",
             "episodes": media.get("total_units"),
             "latest_aired_unit": media.get("latest_aired_unit"),
             "season_year": media.get("season_year"),
@@ -558,7 +688,7 @@ def _aggregate_tv_group(
             "next_airing_episode": next_airing_episode,
             "genres": genres,
             "season_count": len(normalized),
-            "season_ids": sorted(m["anilist_id"] for m in normalized),
+            "season_ids": linked,
             "seasons": seasons,
         }
     )
@@ -569,7 +699,7 @@ def _collapse_tv_seasons(
     results: list[dict[str, Any]],
     raw_media: dict[int, dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Collapse connected TV anime seasons into their earliest season.
+    """Collapse connected TV seasons and sequel films into their root part.
 
     The surviving entry carries aggregated episode totals plus ``season_count``
     and ``season_ids`` so the UI can mark the whole franchise as already listed
@@ -578,7 +708,7 @@ def _collapse_tv_seasons(
 
     if not results:
         return results
-    neighbours, prequels = _tv_season_graph(raw_media)
+    neighbours, prequels, alternatives = _franchise_graph(raw_media)
     if not neighbours:
         return results
 
@@ -587,17 +717,17 @@ def _collapse_tv_seasons(
     for mid in sorted(neighbours):
         if mid in rep_for_member:
             continue
-        component = _tv_season_component(raw_media, mid, neighbours, prequels)
+        component = _franchise_component(raw_media, mid, neighbours, prequels, alternatives)
         if not component:
             continue
-        root, ordered = component
-        if len(ordered) < 2:
+        root, ordered, linked = component
+        if len(linked) < 2:
             continue
-        rep = _aggregate_tv_group(raw_media, ordered, root)
+        rep = _aggregate_tv_group(raw_media, ordered, root, linked)
         if rep is None:
             continue
         reps[root] = rep
-        for member in ordered:
+        for member in linked:
             rep_for_member[member] = root
 
     collapsed: list[dict[str, Any]] = []
@@ -613,6 +743,88 @@ def _collapse_tv_seasons(
         emitted.add(root)
         collapsed.append(reps[root])
     return collapsed
+
+
+def _normalize_search_text(value: Any) -> str:
+    text = str(value or "").casefold()
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+    return " ".join(text.split())
+
+
+def _title_match_score(candidate: str, query: str, query_tokens: list[str]) -> int:
+    if not candidate or not query:
+        return 0
+    if candidate == query:
+        return 100
+    if candidate.startswith(query):
+        return 90
+    if query in candidate:
+        return 75
+    candidate_tokens = candidate.split()
+    if query_tokens and all(token in candidate_tokens for token in query_tokens):
+        return 60
+    if query_tokens:
+        hits = sum(
+            1
+            for token in query_tokens
+            if any(word.startswith(token) for word in candidate_tokens)
+        )
+        if hits:
+            return int(40 * hits / len(query_tokens))
+    return 0
+
+
+def _media_match_score(raw: dict[str, Any], query: str, query_tokens: list[str]) -> int:
+    title_block = raw.get("title") or {}
+    best = 0
+    for key in ("romaji", "english", "native", "userPreferred"):
+        candidate = _normalize_search_text(title_block.get(key))
+        best = max(best, _title_match_score(candidate, query, query_tokens))
+    # Synonyms identify the show in another language but should rank below a
+    # match on the actual title (e.g. a one-off short that happens to share a
+    # synonym with a popular series).
+    synonym_tiers = {100: 70, 90: 60, 75: 50, 60: 40}
+    for synonym in raw.get("synonyms") or []:
+        candidate = _normalize_search_text(synonym)
+        score = _title_match_score(candidate, query, query_tokens)
+        if score:
+            mapped = synonym_tiers.get(score, max(10, score - 20))
+            best = max(best, mapped)
+    return best
+
+
+def _rank_search_results(
+    results: list[dict[str, Any]],
+    raw_media: dict[int, dict[str, Any]],
+    query: str,
+) -> list[dict[str, Any]]:
+    """Re-rank AniList's fuzzy results by title match then popularity."""
+
+    normalized_query = _normalize_search_text(query)
+    if not normalized_query:
+        return results
+    query_tokens = normalized_query.split()
+
+    scored: list[tuple[int, int, int, dict[str, Any]]] = []
+    for index, item in enumerate(results):
+        member_ids = item.get("season_ids") or [item.get("anilist_id")]
+        match_score = 0
+        popularity = 0
+        for raw_id in member_ids:
+            try:
+                raw = raw_media.get(int(raw_id))
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            match_score = max(match_score, _media_match_score(raw, normalized_query, query_tokens))
+            popularity = max(popularity, _positive_int(raw.get("popularity")) or 0)
+        if not popularity:
+            popularity = _positive_int(item.get("popularity")) or 0
+        scored.append((match_score, popularity, index, item))
+
+    scored.sort(key=lambda entry: (-entry[0], -entry[1], entry[2]))
+    return [entry[3] for entry in scored]
 
 
 # ---------------------------------------------------------------------------
@@ -806,9 +1018,9 @@ async def search_anilist(
     if len(query_text) > 120:
         raise ValidationError("Search term is too long.")
 
-    cache_key = f"search:v2:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
-    # Page 1 pulls a wider candidate pool (and TV-season relations) so seasons
-    # of the same show can be collapsed into one franchise result before we
+    cache_key = f"search:v3:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    # Page 1 pulls a wider candidate pool (and franchise relations) so seasons
+    # and films of the same show can be collapsed into one result before we
     # trim back to the requested page size.
     raw_per_page = 50 if page_number == 1 else page_size
     variables: dict[str, Any] = {"page": page_number, "perPage": raw_per_page}
@@ -836,7 +1048,10 @@ async def search_anilist(
             except (TypeError, ValueError):
                 continue
         await _expand_tv_season_graph(raw_media)
-        page["results"] = _collapse_tv_seasons(page["results"], raw_media)[:page_size]
+        collapsed = _collapse_tv_seasons(page["results"], raw_media)
+        if query_text:
+            collapsed = _rank_search_results(collapsed, raw_media, query_text)
+        page["results"] = collapsed[:page_size]
         page["page_info"]["per_page"] = page_size
     return page
 
@@ -943,7 +1158,11 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
     cached_raw = cached.get("Media") if isinstance(cached, dict) else None
     needs_relations = not isinstance(cached_raw, dict) or "relations" not in cached_raw
     base = await fetch_media_by_id(media_id, force_refresh=force_refresh or needs_relations)
-    if not base or base.get("media_type") != "ANIME" or base.get("format") != "TV":
+    if (
+        not base
+        or base.get("media_type") != "ANIME"
+        or base.get("format") not in GROUPABLE_FORMATS
+    ):
         return base
 
     cached, _fresh = _cache_get(f"media:v1:{media_id}")
@@ -952,13 +1171,13 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
         return base
     raw_media: dict[int, dict[str, Any]] = {media_id: raw}
     await _expand_tv_season_graph(raw_media, force_refresh=force_refresh)
-    component = _tv_season_component(raw_media, media_id)
+    component = _franchise_component(raw_media, media_id)
     if not component:
         return base
-    root, ordered = component
-    if len(ordered) < 2:
+    root, ordered, linked = component
+    if len(linked) < 2:
         return base
-    aggregated = _aggregate_tv_group(raw_media, ordered, root)
+    aggregated = _aggregate_tv_group(raw_media, ordered, root, linked)
     return aggregated or base
 
 
@@ -1002,7 +1221,7 @@ async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> d
             _cache_set(f"media:v1:{mid}", {"Media": item}, MEDIA_TTL_SECONDS)
 
     await _expand_tv_season_graph(raw_media, force_refresh=force_refresh)
-    neighbours, prequels = _tv_season_graph(raw_media)
+    neighbours, prequels, alternatives = _franchise_graph(raw_media)
     found: dict[int, dict[str, Any]] = {}
     for mid in clean_ids:
         raw = raw_media.get(mid)
@@ -1013,11 +1232,13 @@ async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> d
         except Exception:
             continue
         if _is_tv_anime(raw):
-            component = _tv_season_component(raw_media, mid, neighbours, prequels)
+            component = _franchise_component(
+                raw_media, mid, neighbours, prequels, alternatives
+            )
             if component:
-                root, ordered = component
-                if len(ordered) >= 2:
-                    aggregated = _aggregate_tv_group(raw_media, ordered, root)
+                root, ordered, linked = component
+                if len(linked) >= 2:
+                    aggregated = _aggregate_tv_group(raw_media, ordered, root, linked)
                     if aggregated is not None:
                         found[mid] = aggregated
                         continue

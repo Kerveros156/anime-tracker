@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   ChevronRight,
+  Film,
   GripVertical,
   ListOrdered,
   Loader2,
@@ -17,8 +18,10 @@ import {
   clampInt,
   cn,
   formatLabel,
+  groupLabel,
   mediaClass,
   mediaLabel,
+  partKindLabel,
   progressLabel,
   statusClass,
   statusLabel,
@@ -156,6 +159,7 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
       : unitsSummary('ANIME', result.total_units) ||
         (result.latest_aired_unit != null ? `${result.latest_aired_unit} aired` : '')
   const meta = [formatLabel(result.format), statusLabel(result.status), unitText].filter(Boolean)
+  const groupedLabel = groupLabel(result.seasons, result.season_count)
   return (
     <div className="flex items-center gap-3 rounded-lg border-[1.5px] border-transparent px-2 py-2 transition-colors hover:border-ink/10 hover:bg-paper-100">
       <Cover
@@ -174,12 +178,12 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
           <span className={cn('chip px-1.5 py-0.5 text-[9.5px]', mediaClass(result.media_type))}>
             {mediaLabel(result.media_type)}
           </span>
-          {result.season_count > 1 && (
+          {groupedLabel && (
             <span
               className="chip border-brand-600/30 bg-brand-50 px-1.5 py-0.5 text-[9.5px] text-brand-700"
-              title="TV seasons of this show are grouped into one result"
+              title="TV seasons and movies in this series are grouped into one result"
             >
-              {result.season_count} seasons
+              {groupedLabel}
             </span>
           )}
           <span>{meta.join(' · ')}</span>
@@ -225,7 +229,6 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
   const [filter, setFilter] = useState('ALL')
 
   const [query, setQuery] = useState('')
-  const [searchType, setSearchType] = useState('ALL')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [searchedQuery, setSearchedQuery] = useState('')
   const [searchedType, setSearchedType] = useState('ALL')
@@ -293,7 +296,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       setSearchedQuery('')
       return undefined
     }
-    const typeKey = searchType
+    const typeKey = filter
     const cacheKey = searchCacheKey(debouncedQuery, typeKey)
     const cached = searchCacheRef.current.get(cacheKey)
     if (cached) {
@@ -335,7 +338,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         setSearchLoading(false)
       })
     return () => controller.abort()
-  }, [debouncedQuery, searchType, searchRetryKey])
+  }, [debouncedQuery, filter, searchRetryKey])
 
   const trimmedQuery = query.trim()
   const searchActive = trimmedQuery.length >= 2
@@ -344,15 +347,15 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     (searchLoading ||
       debouncedQuery !== trimmedQuery ||
       searchedQuery !== trimmedQuery ||
-      searchedType !== searchType)
+      searchedType !== filter)
 
   const handleSearchTypeChange = (value) => {
-    if (value === searchType) return
-    setSearchType(value)
+    if (value === filter) return
+    setFilter(value)
     if (manualOpen) setManualOpen(false)
     const trimmed = query.trim()
     if (trimmed.length >= 2) {
-      // Switching All / Anime / Manga re-searches immediately.
+      // Switching All / Anime / Manga updates both the list and search immediately.
       setDebouncedQuery(trimmed)
     } else {
       setSearchedType(value)
@@ -360,7 +363,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
   }
 
   const retrySearch = () => {
-    searchCacheRef.current.delete(searchCacheKey(debouncedQuery, searchType))
+    searchCacheRef.current.delete(searchCacheKey(debouncedQuery, filter))
     setSearchRetryKey((key) => key + 1)
   }
 
@@ -574,21 +577,24 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
 
         <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-soft">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <div className="segmented" role="group" aria-label="Filter search results by media type">
+            <div className="segmented" role="group" aria-label="Filter list and search results by media type">
               {SEARCH_TYPES.map(([value, label]) => (
                 <button
                   key={value}
                   type="button"
-                  aria-pressed={searchType === value}
+                  aria-pressed={filter === value}
                   onClick={() => handleSearchTypeChange(value)}
-                  className={cn('segmented-btn', searchType === value && 'segmented-btn-active')}
+                  className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
                 >
                   {label}
+                  <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
+                    {counts[value]}
+                  </span>
                 </button>
               ))}
             </div>
             <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
-              Search AniList
+              Filters list &amp; search
             </span>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row">
@@ -877,27 +883,11 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
               Drag a row to reorder, or click a rank number to jump to an exact position.
             </p>
           </div>
-          <div className="segmented" role="tablist" aria-label="Filter list by media type">
-            {[
-              ['ALL', 'All'],
-              ['ANIME', 'Anime'],
-              ['MANGA', 'Manga'],
-            ].map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                role="tab"
-                aria-selected={filter === value}
-                onClick={() => setFilter(value)}
-                className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
-              >
-                {label}
-                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
-                  {counts[value]}
-                </span>
-              </button>
-            ))}
-          </div>
+          {filter !== 'ALL' && (
+            <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
+              Showing {filtered.length} of {counts.ALL} · {filter === 'ANIME' ? 'anime' : 'manga'} only
+            </div>
+          )}
         </div>
 
         {loading ? (
@@ -941,7 +931,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             </p>
             <button
               type="button"
-              onClick={() => setFilter('ALL')}
+              onClick={() => handleSearchTypeChange('ALL')}
               className="btn-ghost mt-3 h-8 px-3 text-[12px]"
             >
               Show all {counts.ALL} titles
@@ -1033,10 +1023,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                       </span>
                       {entry.season_ids?.length > 1 && (
                         <span
-                          title={`Episode total groups ${entry.season_ids.length} linked TV seasons`}
+                          title="Episode total and progress cover every linked season and movie in this series"
                           className="chip border-brand-600/35 bg-brand-50 px-2 py-0.5 text-[9.5px] text-brand-800"
                         >
-                          {entry.season_ids.length} seasons
+                          {groupLabel(entry.seasons, entry.season_ids.length)}
                         </span>
                       )}
                       {entry.genres?.length > 0 && (
@@ -1046,13 +1036,16 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                       )}
                     </div>
                     {entry.seasons?.length > 1 && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season completion">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season and movie completion">
                         {entry.seasons.map((season, index) => {
                           const unlocked = index === 0 || entry.seasons[index - 1]?.completed
+                          const isMovie = season.format === 'MOVIE'
+                          const kind = partKindLabel(season, index, entry.seasons)
+                          const seasonNumber = isMovie ? null : Number(kind.replace(/\D/g, '')) || index + 1
                           return (
                             <span
                               key={season.anilist_id ?? index}
-                              title={`Season ${index + 1}${season.title ? ` — ${season.title}` : ''}: ${
+                              title={`${kind}${season.title ? ` — ${season.title}` : ''}: ${
                                 season.completed
                                   ? 'seen'
                                   : `${season.progress ?? 0}/${season.episodes ?? '?'} episodes`
@@ -1066,7 +1059,13 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                                     : 'border-ink/15 bg-paper-100 text-ink-400',
                               )}
                             >
-                              {season.completed ? <Check size={9} strokeWidth={3} /> : index + 1}
+                              {season.completed ? (
+                                <Check size={9} strokeWidth={3} />
+                              ) : isMovie ? (
+                                <Film size={8} strokeWidth={2.5} />
+                              ) : (
+                                seasonNumber
+                              )}
                             </span>
                           )
                         })}
