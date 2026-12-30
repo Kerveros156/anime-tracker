@@ -62,7 +62,10 @@ async def lifespan(_app: FastAPI):
     except Exception:  # pragma: no cover
         logger.exception("Could not normalize ranks at startup")
     logger.info("Anime Tracker API ready · SQLite: %s", db_path())
-    yield
+    try:
+        yield
+    finally:
+        await anilist.close_client()
 
 
 app = FastAPI(

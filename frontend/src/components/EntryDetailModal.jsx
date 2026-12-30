@@ -161,6 +161,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 src={entry.cover_image}
                 alt={entry.title}
                 mediaType={entry.media_type}
+                size="hero"
                 className="aspect-[2/3] w-full rounded-xl border-2 border-ink shadow-lift"
                 iconSize={28}
               />

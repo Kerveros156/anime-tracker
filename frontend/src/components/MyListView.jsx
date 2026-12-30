@@ -139,6 +139,16 @@ function ListSkeleton() {
   )
 }
 
+const SEARCH_TYPES = [
+  ['ALL', 'All'],
+  ['ANIME', 'Anime'],
+  ['MANGA', 'Manga'],
+]
+
+function searchCacheKey(query, type) {
+  return `${type}:${query.trim().toLowerCase()}`
+}
+
 function SearchResultRow({ result, inList, adding, onAdd }) {
   const unitText =
     result.media_type === 'MANGA'
@@ -152,6 +162,7 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
         src={result.cover_image}
         alt={result.title}
         mediaType={result.media_type}
+        size="thumb"
         className="h-[62px] w-[44px] rounded-md border-[1.5px] border-ink/60"
         iconSize={16}
       />
@@ -163,6 +174,14 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
           <span className={cn('chip px-1.5 py-0.5 text-[9.5px]', mediaClass(result.media_type))}>
             {mediaLabel(result.media_type)}
           </span>
+          {result.season_count > 1 && (
+            <span
+              className="chip border-brand-600/30 bg-brand-50 px-1.5 py-0.5 text-[9.5px] text-brand-700"
+              title="TV seasons of this show are grouped into one result"
+            >
+              {result.season_count} seasons
+            </span>
+          )}
           <span>{meta.join(' · ')}</span>
           {result.season_year && <span>· {result.season_year}</span>}
         </div>
@@ -206,8 +225,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
   const [filter, setFilter] = useState('ALL')
 
   const [query, setQuery] = useState('')
+  const [searchType, setSearchType] = useState('ALL')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [searchedQuery, setSearchedQuery] = useState('')
+  const [searchedType, setSearchedType] = useState('ALL')
   const [results, setResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState(null)
@@ -225,6 +246,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
   const [savingRankId, setSavingRankId] = useState(null)
 
   const searchInputRef = useRef(null)
+  const searchCacheRef = useRef(new Map())
   const loadedOnceRef = useRef(false)
   const dragIdRef = useRef(null)
   const justDraggedRef = useRef(false)
@@ -259,7 +281,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       setDebouncedQuery('')
       return undefined
     }
-    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 450)
+    const timer = window.setTimeout(() => setDebouncedQuery(trimmed), 350)
     return () => window.clearTimeout(timer)
   }, [query])
 
@@ -271,29 +293,76 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       setSearchedQuery('')
       return undefined
     }
+    const typeKey = searchType
+    const cacheKey = searchCacheKey(debouncedQuery, typeKey)
+    const cached = searchCacheRef.current.get(cacheKey)
+    if (cached) {
+      setResults(cached)
+      setSearchedQuery(debouncedQuery)
+      setSearchedType(typeKey)
+      setSearchError(null)
+      setSearchLoading(false)
+      return undefined
+    }
     const controller = new AbortController()
     setSearchLoading(true)
     setSearchError(null)
     api
-      .searchAniList({ query: debouncedQuery, perPage: 8, signal: controller.signal })
+      .searchAniList({
+        query: debouncedQuery,
+        mediaType: typeKey === 'ALL' ? undefined : typeKey,
+        perPage: 8,
+        signal: controller.signal,
+      })
       .then((data) => {
         if (controller.signal.aborted) return
-        setResults(Array.isArray(data.results) ? data.results : [])
+        const list = Array.isArray(data.results) ? data.results : []
+        searchCacheRef.current.set(cacheKey, list)
+        if (searchCacheRef.current.size > 40) {
+          searchCacheRef.current.delete(searchCacheRef.current.keys().next().value)
+        }
+        setResults(list)
         setSearchedQuery(debouncedQuery)
+        setSearchedType(typeKey)
         setSearchLoading(false)
       })
       .catch((err) => {
         if (err?.name === 'AbortError') return
         setSearchError(err?.message || 'AniList search failed. Check your connection and try again.')
         setResults([])
+        setSearchedQuery(debouncedQuery)
+        setSearchedType(typeKey)
         setSearchLoading(false)
       })
     return () => controller.abort()
-  }, [debouncedQuery, searchRetryKey])
+  }, [debouncedQuery, searchType, searchRetryKey])
 
   const trimmedQuery = query.trim()
   const searchActive = trimmedQuery.length >= 2
-  const searchPending = searchActive && (searchLoading || debouncedQuery !== trimmedQuery || searchedQuery !== trimmedQuery)
+  const searchPending =
+    searchActive &&
+    (searchLoading ||
+      debouncedQuery !== trimmedQuery ||
+      searchedQuery !== trimmedQuery ||
+      searchedType !== searchType)
+
+  const handleSearchTypeChange = (value) => {
+    if (value === searchType) return
+    setSearchType(value)
+    if (manualOpen) setManualOpen(false)
+    const trimmed = query.trim()
+    if (trimmed.length >= 2) {
+      // Switching All / Anime / Manga re-searches immediately.
+      setDebouncedQuery(trimmed)
+    } else {
+      setSearchedType(value)
+    }
+  }
+
+  const retrySearch = () => {
+    searchCacheRef.current.delete(searchCacheKey(debouncedQuery, searchType))
+    setSearchRetryKey((key) => key + 1)
+  }
 
   const existingByAnilist = useMemo(() => {
     const map = new Map()
@@ -504,6 +573,24 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         </div>
 
         <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-soft">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
+            <div className="segmented" role="group" aria-label="Filter search results by media type">
+              {SEARCH_TYPES.map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  aria-pressed={searchType === value}
+                  onClick={() => handleSearchTypeChange(value)}
+                  className={cn('segmented-btn', searchType === value && 'segmented-btn-active')}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
+              Search AniList
+            </span>
+          </div>
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               {searchPending || searchLoading ? (
@@ -705,7 +792,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             <div className="mt-3 border-t border-ink/15 pt-3">
               <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
                 <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
-                  {searchPending || searchLoading ? 'Searching AniList…' : `AniList results for “${searchedQuery || trimmedQuery}”`}
+                  {searchPending || searchLoading
+                    ? 'Searching AniList…'
+                    : `AniList ${searchedType === 'ALL' ? '' : `${searchedType.toLowerCase()} `}results for “${searchedQuery || trimmedQuery}”`}
                 </span>
                 {!searchPending && !searchLoading && !searchError && results.length > 0 && (
                   <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
@@ -725,7 +814,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setSearchRetryKey((key) => key + 1)}
+                    onClick={retrySearch}
                     className="btn-ghost h-8 shrink-0 px-3 text-[11.5px]"
                   >
                     Try again
@@ -748,7 +837,11 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   {results.map((result) => {
                     const manualMatch =
                       result.anilist_id == null && existingTitles.has(String(result.title || '').trim().toLowerCase())
-                    const inList = existingByAnilist.has(Number(result.anilist_id)) || manualMatch
+                    const anySeasonListed = Array.isArray(result.season_ids)
+                      ? result.season_ids.some((id) => existingByAnilist.has(Number(id)))
+                      : false
+                    const inList =
+                      existingByAnilist.has(Number(result.anilist_id)) || anySeasonListed || manualMatch
                     return (
                       <SearchResultRow
                         key={result.anilist_id}
@@ -762,9 +855,14 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                 </div>
               ) : (
                 <div className="rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-4 py-7 text-center">
-                  <p className="text-[13px] font-medium text-ink-800">No titles found for “{searchedQuery || trimmedQuery}”.</p>
+                  <p className="text-[13px] font-medium text-ink-800">
+                    No {searchedType === 'ANIME' ? 'anime' : searchedType === 'MANGA' ? 'manga' : 'titles'} found for “
+                    {searchedQuery || trimmedQuery}”.
+                  </p>
                   <p className="mt-1 text-[11.5px] text-ink-500">
-                    Try a shorter title, the romaji name, or add it manually.
+                    {searchedType !== 'ALL'
+                      ? `Try switching the filter to All, or a different title.`
+                      : 'Try a shorter title, the romaji name, or add it manually.'}
                   </p>
                 </div>
               )}
@@ -902,6 +1000,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     src={entry.cover_image}
                     alt={entry.title}
                     mediaType={entry.media_type}
+                    size="thumb"
                     className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-frame sm:h-[78px] sm:w-[54px]"
                     iconSize={18}
                   />

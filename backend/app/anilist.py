@@ -74,12 +74,29 @@ query ($search: String, $type: MediaType, $page: Int, $perPage: Int) {
     pageInfo { total currentPage lastPage hasNextPage perPage }
     media(search: $search, type: $type, isAdult: false) {
       ...MediaFields
+      relations { edges { relationType node { id type format } } }
     }
   }
 }
 """
     + MEDIA_FIELDS
 )
+
+SEASON_MEDIA_QUERY = (
+    """
+query ($ids: [Int], $page: Int, $perPage: Int) {
+  Page(page: $page, perPage: $perPage) {
+    media(id_in: $ids, type: ANIME) {
+      ...MediaFields
+      relations { edges { relationType node { id type format } } }
+    }
+  }
+}
+"""
+    + MEDIA_FIELDS
+)
+
+SEASON_RELATIONS = {"PREQUEL", "SEQUEL"}
 
 CANDIDATE_QUERY = (
     """
@@ -283,6 +300,202 @@ def _normalize_page(page: dict) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# TV season grouping
+# ---------------------------------------------------------------------------
+
+
+def _is_tv_anime(raw: dict[str, Any]) -> bool:
+    return raw.get("type") == "ANIME" and (raw.get("format") or "") == "TV"
+
+
+def _tv_season_graph(raw_media: dict[int, dict[str, Any]]) -> tuple[dict[int, set[int]], dict[int, set[int]]]:
+    """Return undirected TV-season neighbours and directed prequel links."""
+
+    tv_ids = {mid for mid, raw in raw_media.items() if _is_tv_anime(raw)}
+    neighbours: dict[int, set[int]] = {mid: set() for mid in tv_ids}
+    prequels: dict[int, set[int]] = {mid: set() for mid in tv_ids}
+    for mid in tv_ids:
+        edges = ((raw_media.get(mid) or {}).get("relations") or {}).get("edges") or []
+        for edge in edges:
+            if not isinstance(edge, dict):
+                continue
+            relation = str(edge.get("relationType") or "").upper()
+            if relation not in SEASON_RELATIONS:
+                continue
+            node = edge.get("node") or {}
+            try:
+                nid = int(node.get("id"))
+            except (TypeError, ValueError):
+                continue
+            if nid == mid or nid not in tv_ids or not _is_tv_anime(node):
+                continue
+            neighbours[mid].add(nid)
+            neighbours[nid].add(mid)
+            if relation == "SEQUEL":
+                prequels[nid].add(mid)
+            else:  # PREQUEL: nid comes before mid
+                prequels[mid].add(nid)
+    return neighbours, prequels
+
+
+def _missing_tv_neighbours(raw_media: dict[int, dict[str, Any]]) -> list[int]:
+    missing: set[int] = set()
+    for mid, raw in raw_media.items():
+        if not _is_tv_anime(raw):
+            continue
+        edges = (raw.get("relations") or {}).get("edges") or []
+        for edge in edges:
+            if not isinstance(edge, dict):
+                continue
+            if str(edge.get("relationType") or "").upper() not in SEASON_RELATIONS:
+                continue
+            node = edge.get("node") or {}
+            if not _is_tv_anime(node):
+                continue
+            try:
+                nid = int(node.get("id"))
+            except (TypeError, ValueError):
+                continue
+            if nid > 0 and nid != mid and nid not in raw_media:
+                missing.add(nid)
+    return sorted(missing)
+
+
+async def _expand_tv_season_graph(raw_media: dict[int, dict[str, Any]], *, max_extra: int = 50) -> None:
+    """Fill in linked TV seasons missing from the search page.
+
+    A search for a specific season (e.g. "Season 3") may not return season 1.
+    Following PREQUEL/SEQUEL links one batched request at a time lets us find
+    the true root title and count all TV seasons accurately. Failures are
+    ignored so a search never breaks because of this enrichment.
+    """
+
+    if not any(_is_tv_anime(raw) for raw in raw_media.values()):
+        return
+    initial_count = len(raw_media)
+    for _round in range(4):
+        missing = _missing_tv_neighbours(raw_media)
+        if not missing or len(raw_media) - initial_count >= max_extra:
+            break
+        to_fetch: list[int] = []
+        for nid in missing:
+            if len(raw_media) - initial_count + len(to_fetch) >= max_extra:
+                break
+            cached, fresh = _cache_get(f"media:v1:{nid}")
+            cached_media = cached.get("Media") if isinstance(cached, dict) else None
+            if isinstance(cached_media, dict) and fresh and "relations" in cached_media:
+                raw_media[nid] = cached_media
+            else:
+                to_fetch.append(nid)
+        if not to_fetch:
+            continue
+        fetched_any = False
+        for start in range(0, len(to_fetch), 50):
+            batch = to_fetch[start : start + 50]
+            try:
+                raw = await _graphql(
+                    SEASON_MEDIA_QUERY,
+                    {"ids": batch, "page": 1, "perPage": len(batch)},
+                    stale_on_error=True,
+                )
+            except AniListError:
+                break
+            for item in (raw.get("Page") or {}).get("media") or []:
+                if not isinstance(item, dict) or item.get("id") is None:
+                    continue
+                try:
+                    nid = int(item["id"])
+                except (TypeError, ValueError):
+                    continue
+                raw_media[nid] = item
+                _cache_set(f"media:v1:{nid}", {"Media": item}, MEDIA_TTL_SECONDS)
+                fetched_any = True
+        if not fetched_any:
+            break
+
+
+def _collapse_tv_seasons(
+    results: list[dict[str, Any]],
+    raw_media: dict[int, dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse connected TV anime seasons into their earliest season.
+
+    The surviving entry carries ``season_count`` and ``season_ids`` so the UI
+    can mark the whole franchise as already listed and explain the grouping.
+    """
+
+    if not results:
+        return results
+    neighbours, prequels = _tv_season_graph(raw_media)
+    season_nodes = [mid for mid in sorted(neighbours) if _is_tv_anime(raw_media.get(mid) or {})]
+    if len(season_nodes) < 2:
+        return results
+
+    component_of: dict[int, set[int]] = {}
+    for start in season_nodes:
+        if start in component_of:
+            continue
+        stack = [start]
+        members: set[int] = set()
+        while stack:
+            node = stack.pop()
+            if node in members:
+                continue
+            members.add(node)
+            stack.extend(neighbours.get(node, ()))
+        if len(members) < 2:
+            continue
+        for node in members:
+            component_of[node] = members
+
+    if not component_of:
+        return results
+
+    normalized_by_id = {int(item["anilist_id"]): item for item in results}
+    reps: dict[int, dict[str, Any]] = {}
+    rep_for_member: dict[int, int] = {}
+    for members in {frozenset(group) for group in component_of.values()}:
+        roots = [mid for mid in members if not (prequels.get(mid, set()) & members)]
+        candidates = roots or list(members)
+        root = min(
+            candidates,
+            key=lambda mid: (
+                (raw_media.get(mid) or {}).get("seasonYear") or 9999,
+                mid,
+            ),
+        )
+        rep = normalized_by_id.get(root)
+        if rep is None:
+            raw_root = raw_media.get(root)
+            if not raw_root:
+                continue
+            try:
+                rep = normalize_media(raw_root)
+            except Exception:
+                continue
+        rep = dict(rep)
+        rep["season_count"] = len(members)
+        rep["season_ids"] = sorted(members)
+        reps[root] = rep
+        for mid in members:
+            rep_for_member[mid] = root
+
+    collapsed: list[dict[str, Any]] = []
+    emitted: set[int] = set()
+    for item in results:
+        mid = int(item["anilist_id"])
+        root = rep_for_member.get(mid)
+        if root is None:
+            collapsed.append(item)
+            continue
+        if root in emitted:
+            continue
+        emitted.add(root)
+        collapsed.append(reps[root])
+    return collapsed
+
+
+# ---------------------------------------------------------------------------
 # GraphQL transport
 # ---------------------------------------------------------------------------
 
@@ -315,6 +528,43 @@ def _friendly_http_error(status: int, body: Any) -> AniListError:
     )
 
 
+_client: httpx.AsyncClient | None = None
+_client_loop_id: int | None = None
+
+
+def _http_client() -> httpx.AsyncClient:
+    """Reuse one HTTP client so searches skip repeated DNS/TLS handshakes."""
+
+    global _client, _client_loop_id
+    loop_id = id(asyncio.get_running_loop())
+    if _client is None or _client.is_closed or _client_loop_id != loop_id:
+        _client = httpx.AsyncClient(
+            timeout=httpx.Timeout(22.0, connect=8.0),
+            headers={
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "User-Agent": config.ANILIST_USER_AGENT,
+            },
+            follow_redirects=True,
+        )
+        _client_loop_id = loop_id
+    return _client
+
+
+async def close_client() -> None:
+    """Close the shared AniList client (called on app shutdown)."""
+
+    global _client, _client_loop_id
+    client = _client
+    _client = None
+    _client_loop_id = None
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception:
+            pass
+
+
 async def _graphql(
     query: str,
     variables: dict[str, Any],
@@ -334,27 +584,21 @@ async def _graphql(
         if cached is not None:
             stale_payload = cached
 
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json",
-        "User-Agent": config.ANILIST_USER_AGENT,
-    }
     payload = {"query": query, "variables": variables}
-    timeout = httpx.Timeout(22.0, connect=8.0)
+    client = _http_client()
 
     try:
-        async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
-            for attempt in range(2):
-                response = await client.post(config.ANILIST_URL, json=payload)
-                if response.status_code == 429 and attempt == 0:
-                    retry_after = response.headers.get("Retry-After", "2")
-                    try:
-                        delay = min(max(float(retry_after), 1.0), 3.0)
-                    except ValueError:
-                        delay = 2.0
-                    await asyncio.sleep(delay)
-                    continue
-                break
+        for attempt in range(2):
+            response = await client.post(config.ANILIST_URL, json=payload)
+            if response.status_code == 429 and attempt == 0:
+                retry_after = response.headers.get("Retry-After", "2")
+                try:
+                    delay = min(max(float(retry_after), 1.0), 3.0)
+                except ValueError:
+                    delay = 2.0
+                await asyncio.sleep(delay)
+                continue
+            break
     except (httpx.TimeoutException, httpx.RequestError):
         if stale_payload is not None and stale_on_error:
             return stale_payload
@@ -442,8 +686,12 @@ async def search_anilist(
     if len(query_text) > 120:
         raise ValidationError("Search term is too long.")
 
-    cache_key = f"search:v1:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
-    variables: dict[str, Any] = {"page": page_number, "perPage": page_size}
+    cache_key = f"search:v2:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    # Page 1 pulls a wider candidate pool (and TV-season relations) so seasons
+    # of the same show can be collapsed into one franchise result before we
+    # trim back to the requested page size.
+    raw_per_page = 50 if page_number == 1 else page_size
+    variables: dict[str, Any] = {"page": page_number, "perPage": raw_per_page}
     if query_text:
         variables["search"] = query_text
     if media_type_value:
@@ -456,7 +704,21 @@ async def search_anilist(
         ttl_seconds=SEARCH_TTL_SECONDS,
         force_refresh=force_refresh,
     )
-    return _normalize_page(raw.get("Page") or {})
+    raw_page = raw.get("Page") or {}
+    page = _normalize_page(raw_page)
+    if page_number == 1:
+        raw_media: dict[int, dict[str, Any]] = {}
+        for item in raw_page.get("media") or []:
+            if not isinstance(item, dict) or item.get("id") is None:
+                continue
+            try:
+                raw_media[int(item["id"])] = item
+            except (TypeError, ValueError):
+                continue
+        await _expand_tv_season_graph(raw_media)
+        page["results"] = _collapse_tv_seasons(page["results"], raw_media)[:page_size]
+        page["page_info"]["per_page"] = page_size
+    return page
 
 
 async def search_candidates(

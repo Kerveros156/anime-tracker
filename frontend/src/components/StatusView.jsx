@@ -175,6 +175,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
             src={entry.cover_image}
             alt={entry.title}
             mediaType={entry.media_type}
+            size="thumb"
             className="aspect-[2/3] w-full rounded-lg border-[1.5px] border-ink/70 shadow-frame transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:-rotate-1"
             iconSize={22}
           />
