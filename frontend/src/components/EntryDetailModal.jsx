@@ -251,7 +251,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-ink-950/65 p-3 backdrop-blur-sm sm:p-6"
+      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-ink-950/70 p-3 sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving && !deleting) onClose()
       }}
