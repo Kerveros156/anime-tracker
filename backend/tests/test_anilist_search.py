@@ -195,6 +195,58 @@ def test_search_endpoint_passes_media_type(client, monkeypatch):
     assert captured == {"query": "show", "media_type": "ANIME", "page": 1, "per_page": 8}
 
 
+def test_search_endpoint_passes_genre_filters(client, monkeypatch):
+    captured = {}
+
+    async def fake_search(query, media_type, *, page=1, per_page=12, **extra):
+        captured.update(
+            {
+                "query": query,
+                "media_type": media_type,
+                "page": page,
+                "per_page": per_page,
+                **extra,
+            }
+        )
+        return {"results": [], "page_info": {"total": 0, "current_page": page, "per_page": per_page}}
+
+    monkeypatch.setattr(anilist, "search_anilist", fake_search)
+    response = client.get(
+        "/api/anilist/search?query=love&media_type=ANIME&genre=Romance&exclude_genre=Comedy&per_page=8"
+    )
+    assert response.status_code == 200
+    assert captured == {
+        "query": "love",
+        "media_type": "ANIME",
+        "page": 1,
+        "per_page": 8,
+        "genre": "Romance",
+        "exclude_genre": "Comedy",
+    }
+
+
+def test_search_genre_and_exclude_genre_are_sent_to_anilist(client, monkeypatch):
+    calls = []
+
+    async def fake_graphql(query, variables, **kwargs):
+        calls.append(variables)
+        return raw_page([raw_media(9, "Love Story", media_type="MANGA", fmt="MANGA")])
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+    asyncio.run(anilist.search_anilist("love", "MANGA", genre="Romance", per_page=8))
+    asyncio.run(anilist.search_anilist("love", "MANGA", exclude_genre="Romance", per_page=8))
+
+    assert calls[0]["genre_in"] == ["Romance"]
+    assert "genre_not_in" not in calls[0]
+    assert calls[1]["genre_not_in"] == ["Romance"]
+    assert "genre_in" not in calls[1]
+
+    response = client.get("/api/anilist/search?query=love&genre=NotAGenre")
+    assert response.status_code == 422
+    response = client.get("/api/anilist/search?query=love&exclude_genre=NotAGenre")
+    assert response.status_code == 422
+
+
 def _season_chain(count=6):
     medias = {}
     episodes = [25, 12, 12, 10, 16, 12][:count]

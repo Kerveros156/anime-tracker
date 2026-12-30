@@ -45,6 +45,7 @@ def test_health_and_default_settings(client):
         "num_ctx": 32768,
         "keep_alive": "5m",
         "ui_theme": "editorial",
+        "romance_category": False,
     }
 
     assert client.get("/api/stats").json() == {
@@ -53,6 +54,7 @@ def test_health_and_default_settings(client):
         "anime": 0,
         "manga": 0,
         "ranked": 0,
+        "categories": {"NON_ROMANCE": 0, "ROMANCE": 0},
     }
 
 
@@ -67,6 +69,7 @@ def test_settings_update_and_validation(client):
         "num_ctx": 65536,
         "keep_alive": "1h",
         "ui_theme": "classic",
+        "romance_category": False,
     }
     assert client.get("/api/settings").json()["num_ctx"] == 65536
 
@@ -80,6 +83,14 @@ def test_settings_update_and_validation(client):
     # Theme updates are validated, normalized and persisted.
     assert client.put("/api/settings", json={"ui_theme": " Phosphor "}).status_code == 200
     assert client.get("/api/settings").json()["ui_theme"] == "phosphor"
+
+    # The Romance split toggle is a boolean setting.
+    toggled = client.put("/api/settings", json={"romance_category": True})
+    assert toggled.status_code == 200
+    assert toggled.json()["romance_category"] is True
+    assert client.get("/api/settings").json()["romance_category"] is True
+    assert client.put("/api/settings", json={"romance_category": False}).json()["romance_category"] is False
+    assert client.put("/api/settings", json={"romance_category": "maybe"}).status_code == 422
 
     for bad in (
         {"num_ctx": 70000},
@@ -176,7 +187,14 @@ def test_manual_entry_ranking_and_editing(client):
     assert titles(client) == [("Gamma Show", 1), ("Alpha Show", 2)]
 
     stats = client.get("/api/stats").json()
-    assert stats == {"entries": 2, "active": 1, "anime": 2, "manga": 0, "ranked": 2}
+    assert stats == {
+        "entries": 2,
+        "active": 1,
+        "anime": 2,
+        "manga": 0,
+        "ranked": 2,
+        "categories": {"NON_ROMANCE": 2, "ROMANCE": 0},
+    }
 
 
 def test_manual_entry_validation_and_not_found(client):

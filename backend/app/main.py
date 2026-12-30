@@ -139,12 +139,17 @@ async def health() -> dict[str, Any]:
 async def stats() -> dict[str, Any]:
     all_entries = entries.list_entries()
     active = [entry for entry in all_entries if entries.is_active_entry(entry)]
+    categories = {category: 0 for category in entries.CATEGORY_ORDER}
+    for entry in all_entries:
+        category = entry.get("category") or entry["media_type"]
+        categories[category] = categories.get(category, 0) + 1
     return {
         "entries": len(all_entries),
         "active": len(active),
         "anime": sum(1 for entry in all_entries if entry["media_type"] == "ANIME"),
         "manga": sum(1 for entry in all_entries if entry["media_type"] == "MANGA"),
         "ranked": sum(1 for entry in all_entries if entry["rank_position"] is not None),
+        "categories": categories,
     }
 
 
@@ -161,6 +166,8 @@ async def put_settings(payload: SettingsUpdate) -> dict[str, Any]:
     with db_session() as conn:
         current = read_settings(conn)
         updated = write_settings(conn, current, updates)
+        if bool(updated.get("romance_category")) != bool(current.get("romance_category")):
+            entries.apply_romance_mode(conn, bool(updated.get("romance_category")))
     return updated
 
 
@@ -168,6 +175,7 @@ async def put_settings(payload: SettingsUpdate) -> dict[str, Any]:
 async def export_data() -> JSONResponse:
     with read_session() as conn:
         settings = read_settings(conn)
+        romance_mode = entries.romance_category_enabled(conn)
         raw_entries = conn.execute(
             "SELECT * FROM media_entries ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
         ).fetchall()
@@ -175,7 +183,7 @@ async def export_data() -> JSONResponse:
         raw_recs = conn.execute("SELECT * FROM recommendations_cache ORDER BY id ASC").fetchall()
         cache_count = conn.execute("SELECT COUNT(*) AS count FROM anilist_cache").fetchone()["count"]
 
-    export_entries = [entries.row_to_entry(row) for row in raw_entries]
+    export_entries = [entries.row_to_entry(row, romance_mode=romance_mode) for row in raw_entries]
     export_messages = [chat._row_to_message(row) for row in raw_messages]
 
     export_recs: list[dict[str, Any]] = []
@@ -346,11 +354,18 @@ async def updates_install(request: Request, payload: UpdateInstallRequest | None
 async def anilist_search(
     query: str = Query(default="", max_length=120),
     media_type: str | None = Query(default=None),
+    genre: str | None = Query(default=None, max_length=32),
+    exclude_genre: str | None = Query(default=None, max_length=32),
     page: int = Query(default=1, ge=1, le=100),
     per_page: int = Query(default=12, ge=1, le=24),
 ) -> dict[str, Any]:
+    extra: dict[str, Any] = {}
+    if genre:
+        extra["genre"] = genre
+    if exclude_genre:
+        extra["exclude_genre"] = exclude_genre
     return await anilist.search_anilist(
-        query, media_type, page=page, per_page=per_page
+        query, media_type, page=page, per_page=per_page, **extra
     )
 
 

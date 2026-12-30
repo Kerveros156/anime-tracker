@@ -15,7 +15,14 @@ import UpdateBanner from './components/UpdateBanner'
 import UpdateModal from './components/UpdateModal'
 import Toasts from './components/Toasts'
 
-const EMPTY_STATS = { entries: 0, active: 0, anime: 0, manga: 0, ranked: 0 }
+const EMPTY_STATS = {
+  entries: 0,
+  active: 0,
+  anime: 0,
+  manga: 0,
+  ranked: 0,
+  categories: { NON_ROMANCE: 0, ROMANCE: 0 },
+}
 const FALLBACK_MODEL = 'gemma4:12b'
 
 export default function App() {
@@ -547,7 +554,11 @@ export default function App() {
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <TopBar
           title={navItem.title}
-          subtitle={navItem.subtitle}
+          subtitle={
+            tab === 'list' && settings?.romance_category
+              ? 'Romance and Non-Romance rankings'
+              : navItem.subtitle
+          }
           activeModel={currentModel}
           defaultModel={defaultModel}
           models={models}
@@ -614,7 +625,12 @@ export default function App() {
             />
           </div>
           <div className={cn('h-full', tab === 'list' ? 'block' : 'hidden')} aria-hidden={tab !== 'list'}>
-            <MyListView refreshKey={refreshKey} onDataChanged={handleDataChanged} notify={notify} />
+            <MyListView
+              refreshKey={refreshKey}
+              onDataChanged={handleDataChanged}
+              notify={notify}
+              romanceMode={Boolean(settings?.romance_category)}
+            />
           </div>
           <div className={cn('h-full', tab === 'status' ? 'block' : 'hidden')} aria-hidden={tab !== 'status'}>
             <StatusView
@@ -623,6 +639,8 @@ export default function App() {
               onNavigate={setTab}
               notify={notify}
               totalEntries={stats.entries}
+              romanceMode={Boolean(settings?.romance_category)}
+              categoryCounts={stats.categories}
             />
           </div>
           <div

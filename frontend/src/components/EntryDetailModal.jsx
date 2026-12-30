@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import {
+  categoryClass,
   clampInt,
   cn,
   computeBehind,
@@ -67,7 +68,15 @@ function seasonSnapshot(seasons) {
     .join('|')
 }
 
-export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved, onDeleted, notify }) {
+export default function EntryDetailModal({
+  entry,
+  totalRanked,
+  rankScope,
+  onClose,
+  onSaved,
+  onDeleted,
+  notify,
+}) {
   const [progressDraft, setProgressDraft] = useState(String(entry.progress ?? 0))
   const [completed, setCompleted] = useState(Boolean(entry.user_completed))
   const [seasonsDraft, setSeasonsDraft] = useState(() => normalizeSeasonDrafts(entry.seasons))
@@ -306,6 +315,14 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
             <div className="min-w-0 flex-1 pr-8">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className={cn('chip', mediaClass(entry.media_type))}>{mediaLabel(entry.media_type)}</span>
+                {rankScope && (
+                  <span
+                    className={cn('chip', categoryClass(entry.category))}
+                    title="This entry is ranked only inside its own category list"
+                  >
+                    {rankScope}
+                  </span>
+                )}
                 <span className={cn('chip', statusClass(entry.status))}>{statusLabel(entry.status)}</span>
                 {entry.season_ids?.length > 1 && (
                   <span
@@ -330,7 +347,10 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
               <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-600">
                 <span className="font-semibold text-ink-800">{headerProgressLabel}</span>
                 <span className="text-ink-300">/</span>
-                <span>Rank #{entry.rank_position ?? '–'} of {totalRanked}</span>
+                <span>
+                  Rank #{entry.rank_position ?? '–'} of {totalRanked}
+                  {rankScope ? ` in ${rankScope}` : ''}
+                </span>
                 {behind > 0 && (
                   <>
                     <span className="text-ink-300">/</span>

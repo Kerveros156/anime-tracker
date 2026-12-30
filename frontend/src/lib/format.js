@@ -23,6 +23,17 @@ export const MEDIA_META = {
   MANGA: { label: 'Manga', className: 'bg-indigo-500/10 text-indigo-800 border border-indigo-600/25' },
 }
 
+export const CATEGORY_META = {
+  NON_ROMANCE: {
+    label: 'Non-Romance',
+    className: 'bg-ink/[0.06] text-ink-700 border border-ink/15',
+  },
+  ROMANCE: {
+    label: 'Romance',
+    className: 'bg-rose-500/10 text-rose-800 border border-rose-600/25',
+  },
+}
+
 export function statusLabel(status) {
   return STATUS_META[status]?.label || status || 'Unknown'
 }
@@ -37,6 +48,14 @@ export function mediaLabel(mediaType) {
 
 export function mediaClass(mediaType) {
   return MEDIA_META[mediaType]?.className || 'bg-ink/[0.06] text-ink-700 border border-ink/15'
+}
+
+export function categoryLabel(category) {
+  return CATEGORY_META[category]?.label || category || ''
+}
+
+export function categoryClass(category) {
+  return CATEGORY_META[category]?.className || 'bg-ink/[0.06] text-ink-700 border border-ink/15'
 }
 
 export function formatLabel(format) {

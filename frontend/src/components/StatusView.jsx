@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import {
+  categoryLabel,
   clampInt,
   cn,
   computeBehind,
@@ -305,11 +306,36 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
   )
 }
 
-export default function StatusView({ refreshKey, onDataChanged, onNavigate, notify, totalEntries }) {
+const STATUS_TYPES = [
+  ['ALL', 'All'],
+  ['ANIME', 'Anime'],
+  ['MANGA', 'Manga'],
+]
+
+const STATUS_SPLIT_TYPES = [
+  ['NON_ROMANCE', 'Non-Romance'],
+  ['ROMANCE', 'Romance'],
+]
+
+function statusBucket(entry) {
+  return entry?.category === 'ROMANCE' ? 'ROMANCE' : 'NON_ROMANCE'
+}
+
+export default function StatusView({
+  refreshKey,
+  onDataChanged,
+  onNavigate,
+  notify,
+  totalEntries,
+  romanceMode = false,
+  categoryCounts,
+}) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [filter, setFilter] = useState('ALL')
+  const tabs = romanceMode ? STATUS_SPLIT_TYPES : STATUS_TYPES
+  const activeFilter = tabs.some(([value]) => value === filter) ? filter : tabs[0][0]
   const [busyIds, setBusyIds] = useState(() => new Set())
   const [errorBanner, setErrorBanner] = useState(null)
   const [detailEntry, setDetailEntry] = useState(null)
@@ -413,19 +439,28 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
     }
   }
 
-  const counts = useMemo(
-    () => ({
+  useEffect(() => {
+    if (filter !== activeFilter) setFilter(activeFilter)
+  }, [filter, activeFilter])
+
+  const counts = useMemo(() => {
+    if (romanceMode) {
+      return {
+        NON_ROMANCE: entries.filter((entry) => statusBucket(entry) === 'NON_ROMANCE').length,
+        ROMANCE: entries.filter((entry) => statusBucket(entry) === 'ROMANCE').length,
+      }
+    }
+    return {
       ALL: entries.length,
       ANIME: entries.filter((entry) => entry.media_type === 'ANIME').length,
       MANGA: entries.filter((entry) => entry.media_type === 'MANGA').length,
-    }),
-    [entries],
-  )
+    }
+  }, [entries, romanceMode])
 
-  const filtered = useMemo(
-    () => entries.filter((entry) => filter === 'ALL' || entry.media_type === filter),
-    [entries, filter],
-  )
+  const filtered = useMemo(() => {
+    if (romanceMode) return entries.filter((entry) => statusBucket(entry) === activeFilter)
+    return entries.filter((entry) => activeFilter === 'ALL' || entry.media_type === activeFilter)
+  }, [entries, activeFilter, romanceMode])
 
   const behindCount = useMemo(
     () => entries.filter((entry) => computeBehind(entry) > 0).length,
@@ -512,22 +547,31 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
               Use − / +, type a number, or mark a title completed to clear it from Status.
             </p>
           </div>
-          <div className="segmented" role="tablist" aria-label="Filter active titles by media type">
-            {[
-              ['ALL', 'All'],
-              ['ANIME', 'Anime'],
-              ['MANGA', 'Manga'],
-            ].map(([value, label]) => (
+          <div
+            className="segmented"
+            role="tablist"
+            aria-label={
+              romanceMode
+                ? 'Filter active titles by ranking list'
+                : 'Filter active titles by media type'
+            }
+          >
+            {tabs.map(([value, label]) => (
               <button
                 key={value}
                 type="button"
                 role="tab"
-                aria-selected={filter === value}
+                aria-selected={activeFilter === value}
                 onClick={() => setFilter(value)}
-                className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
+                className={cn('segmented-btn', activeFilter === value && 'segmented-btn-active')}
               >
                 {label}
-                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
+                <span
+                  className={cn(
+                    'ml-1 tabular-nums',
+                    activeFilter === value ? 'text-brand-300' : 'text-ink-400',
+                  )}
+                >
                   {counts[value]}
                 </span>
               </button>
@@ -572,15 +616,31 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
         ) : filtered.length === 0 ? (
           <div className="rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-5 py-10 text-center">
             <p className="text-[13px] text-ink-700">
-              No active {filter === 'ANIME' ? 'anime' : 'manga'} right now.
+              No active{' '}
+              {romanceMode
+                ? `${categoryLabel(activeFilter).toLowerCase()} titles`
+                : activeFilter === 'ANIME'
+                  ? 'anime'
+                  : 'manga'}{' '}
+              right now.
             </p>
-            <button
-              type="button"
-              onClick={() => setFilter('ALL')}
-              className="btn-ghost mt-3 h-8 px-3 text-[12px]"
-            >
-              Show all {counts.ALL} active titles
-            </button>
+            {romanceMode ? (
+              <button
+                type="button"
+                onClick={() => setFilter(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')}
+                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
+              >
+                Show {categoryLabel(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')} active
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setFilter('ALL')}
+                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
+              >
+                Show all {counts.ALL} active titles
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-3">
@@ -602,7 +662,15 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
       {detailEntry && (
         <EntryDetailModal
           entry={entries.find((item) => item.id === detailEntry.id) || detailEntry}
-          totalRanked={Math.max(totalEntries || 0, detailEntry.rank_position || 1)}
+          totalRanked={
+            romanceMode
+              ? Math.max(
+                  Number(categoryCounts?.[detailEntry.category] || 0),
+                  detailEntry.rank_position || 1,
+                )
+              : Math.max(totalEntries || 0, detailEntry.rank_position || 1)
+          }
+          rankScope={romanceMode ? categoryLabel(detailEntry.category) : null}
           onClose={() => setDetailEntry(null)}
           onSaved={handleModalSaved}
           onDeleted={(deleted) => {

@@ -19,6 +19,7 @@ class SettingsUpdate(BaseModel):
     num_ctx: int | None = Field(default=None, ge=config.MIN_NUM_CTX, le=config.MAX_NUM_CTX)
     keep_alive: str | None = Field(default=None, min_length=1, max_length=24)
     ui_theme: str | None = Field(default=None, min_length=1, max_length=32)
+    romance_category: bool | None = None
 
     @field_validator("ui_theme")
     @classmethod

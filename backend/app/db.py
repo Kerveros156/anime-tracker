@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS media_entries (
     progress INTEGER NOT NULL DEFAULT 0,
     user_completed INTEGER NOT NULL DEFAULT 0,
     rank_position INTEGER,
+    category_rank INTEGER,
     liked_notes TEXT,
     disliked_notes TEXT,
     genres TEXT NOT NULL DEFAULT '[]',
@@ -125,6 +126,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "default_model": config.DEFAULT_MODEL,
     "num_ctx": str(config.DEFAULT_NUM_CTX),
     "keep_alive": config.DEFAULT_KEEP_ALIVE,
+    "romance_category": "0",
 }
 
 
@@ -146,6 +148,14 @@ def init_db() -> None:
             conn.execute("ALTER TABLE media_entries ADD COLUMN seasons TEXT NOT NULL DEFAULT '[]'")
         if "next_release" not in columns:
             conn.execute("ALTER TABLE media_entries ADD COLUMN next_release TEXT")
+        if "category_rank" not in columns:
+            conn.execute("ALTER TABLE media_entries ADD COLUMN category_rank INTEGER")
+        # Index is created after the migration above so pre-category databases
+        # do not fail on a missing column during SCHEMA execution.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_entries_category_rank "
+            "ON media_entries (category_rank)"
+        )
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",

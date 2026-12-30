@@ -76,10 +76,10 @@ fragment MediaFields on Media {
 
 SEARCH_QUERY = (
     """
-query ($search: String, $type: MediaType, $page: Int, $perPage: Int) {
+query ($search: String, $type: MediaType, $page: Int, $perPage: Int, $genre_in: [String], $genre_not_in: [String]) {
   Page(page: $page, perPage: $perPage) {
     pageInfo { total currentPage lastPage hasNextPage perPage }
-    media(search: $search, type: $type, isAdult: false) {
+    media(search: $search, type: $type, genre_in: $genre_in, genre_not_in: $genre_not_in, isAdult: false) {
       ...MediaFields
       relations { edges { relationType node { id type format } } }
     }
@@ -1278,6 +1278,8 @@ async def search_anilist(
     query: str,
     media_type: str | None = None,
     *,
+    genre: str | None = None,
+    exclude_genre: str | None = None,
     page: int = 1,
     per_page: int = 20,
     force_refresh: bool = False,
@@ -1286,18 +1288,38 @@ async def search_anilist(
 
     query_text = (query or "").strip()
     media_type_value = normalize_media_type(media_type)
+
+    def _clean_genre(value: str | None, *, label: str) -> str | None:
+        if value is None:
+            return None
+        raw_genre = str(value).strip()
+        if not raw_genre:
+            return None
+        canonical = next(
+            (item for item in ANILIST_GENRES if item.casefold() == raw_genre.casefold()),
+            None,
+        )
+        if canonical is None:
+            raise ValidationError(f"{label} must be an AniList genre such as Romance.")
+        return canonical
+
+    genre_value = _clean_genre(genre, label="genre")
+    exclude_value = _clean_genre(exclude_genre, label="exclude_genre")
     try:
         page_number = max(1, int(page))
         page_size = max(1, min(int(per_page), 24))
     except (TypeError, ValueError):
         raise ValidationError("page and per_page must be numbers.") from None
 
-    if not query_text and not media_type_value:
+    if not query_text and not media_type_value and not genre_value:
         raise ValidationError("Enter a search term or choose Anime / Manga.")
     if len(query_text) > 120:
         raise ValidationError("Search term is too long.")
 
-    cache_key = f"search:v5:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    cache_key = (
+        f"search:v7:{media_type_value or 'ALL'}:{genre_value or 'ANY'}:"
+        f"{exclude_value or 'NONE'}:{query_text.casefold()}:{page_number}:{page_size}"
+    )
     # Page 1 pulls a wider candidate pool (and franchise relations) so seasons
     # and films of the same show can be collapsed into one result before we
     # trim back to the requested page size.
@@ -1307,6 +1329,10 @@ async def search_anilist(
         variables["search"] = query_text
     if media_type_value:
         variables["type"] = media_type_value
+    if genre_value:
+        variables["genre_in"] = [genre_value]
+    if exclude_value:
+        variables["genre_not_in"] = [exclude_value]
 
     raw = await _graphql(
         SEARCH_QUERY,

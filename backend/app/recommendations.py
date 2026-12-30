@@ -120,13 +120,15 @@ def _short(text: Any, limit: int) -> str:
     return value
 
 
-def _entry_line(entry: dict[str, Any]) -> str:
+def _entry_line(entry: dict[str, Any], show_category: bool = False) -> str:
     units = "chapters" if entry["media_type"] == "MANGA" else "episodes"
     total = entry.get("total_units")
     progress_text = f"{entry['progress']}/{total}" if total is not None else str(entry["progress"])
     genres = ", ".join(entry.get("genres") or []) or "none listed"
+    category = entry.get("category")
+    prefix = f"[{category}] " if show_category and category else ""
     line = (
-        f"#{entry['rank_position']} {entry['title']} — {entry['media_type']}, {entry['status']}, "
+        f"{prefix}#{entry['rank_position']} {entry['title']} — {entry['media_type']}, {entry['status']}, "
         f"progress {progress_text} {units}, genres: {genres}"
     )
     if entry.get("liked_notes"):
@@ -136,23 +138,52 @@ def _entry_line(entry: dict[str, Any]) -> str:
     return line
 
 
-def build_profile(entries: list[dict[str, Any]]) -> dict[str, Any]:
-    top = entries[:5]
-    top_ids = {entry["id"] for entry in top}
-    bottom = [entry for entry in entries[-5:] if entry["id"] not in top_ids]
+def build_profile(entries: list[dict[str, Any]], romance_mode: bool = False) -> dict[str, Any]:
     existing_ids = {int(entry["anilist_id"]) for entry in entries if entry.get("anilist_id") is not None}
     existing_titles = {_title_key(entry["title"]) for entry in entries}
 
+    top: list[dict[str, Any]] = []
+    bottom: list[dict[str, Any]] = []
     lines: list[str] = []
     if not entries:
         lines.append("The user has no ranked entries yet. Do not invent favorites, ranks or notes.")
-    else:
+    elif not romance_mode:
+        top = entries[:5]
+        top_ids = {entry["id"] for entry in top}
+        bottom = [entry for entry in entries[-5:] if entry["id"] not in top_ids]
         lines.append(f"TOP-RANKED ENTRIES ({len(entries)} total; #1 is their favorite):")
         lines.extend(_entry_line(entry) for entry in top)
         if bottom:
             lines.append("")
             lines.append("BOTTOM-RANKED ENTRIES (lowest in their ranking):")
             lines.extend(_entry_line(entry) for entry in bottom)
+        lines.append("")
+        lines.append("ALL TITLES ALREADY IN THEIR LIST (never recommend these):")
+        lines.append(", ".join(entry["title"] for entry in entries[:120]))
+    else:
+        # Two independent rankings: Romance and Non-Romance. Never compare
+        # ranks across them; present each list separately.
+        buckets = (
+            ("NON_ROMANCE", "NON-ROMANCE RANKING", [e for e in entries if e.get("category") != "ROMANCE"]),
+            ("ROMANCE", "ROMANCE RANKING", [e for e in entries if e.get("category") == "ROMANCE"]),
+        )
+        for _, heading, group in buckets:
+            if not group:
+                continue
+            group_top = group[:3]
+            group_top_ids = {entry["id"] for entry in group_top}
+            group_bottom = [entry for entry in group[-3:] if entry["id"] not in group_top_ids]
+            top.extend(group_top)
+            bottom.extend(group_bottom)
+            lines.append(f"{heading} ({len(group)} total; #1 is their favorite in this list):")
+            lines.extend(_entry_line(entry, show_category=True) for entry in group_top)
+            if group_bottom:
+                lines.append("LOWEST IN THIS LIST:")
+                lines.extend(_entry_line(entry, show_category=True) for entry in group_bottom)
+            lines.append("")
+        lines.append(
+            "Note: ranks are per list. Romance and Non-Romance titles are never compared against each other."
+        )
         lines.append("")
         lines.append("ALL TITLES ALREADY IN THEIR LIST (never recommend these):")
         lines.append(", ".join(entry["title"] for entry in entries[:120]))
@@ -676,6 +707,7 @@ async def generate_recommendations_stream(
     try:
         with read_session() as conn:
             settings = read_settings(conn)
+            romance_mode = entries_service.romance_category_enabled(conn)
     except Exception as exc:
         yield _ndjson({"type": "error", "code": "db_error", "message": f"Could not read local settings: {exc}"})
         return
@@ -685,7 +717,7 @@ async def generate_recommendations_stream(
     try:
         yield _ndjson({"type": "progress", "stage": "profile", "message": "Reading your rankings and notes…"})
         entries = await asyncio.to_thread(entries_service.list_entries)
-        profile = build_profile(entries)
+        profile = build_profile(entries, romance_mode=romance_mode)
 
         plan_messages = [
             {

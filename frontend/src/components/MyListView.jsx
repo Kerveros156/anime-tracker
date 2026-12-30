@@ -15,6 +15,8 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import {
+  categoryClass,
+  categoryLabel,
   clampInt,
   cn,
   formatLabel,
@@ -37,6 +39,7 @@ const EMPTY_MANUAL = {
   total_units: '',
   latest_aired_unit: '',
   progress: '',
+  genres: '',
 }
 
 function RankControl({ entry, maxRank, disabled, onSave }) {
@@ -148,8 +151,36 @@ const SEARCH_TYPES = [
   ['MANGA', 'Manga'],
 ]
 
-function searchCacheKey(query, type) {
-  return `${type}:${query.trim().toLowerCase()}`
+const SPLIT_TYPES = [
+  ['NON_ROMANCE', 'Non-Romance'],
+  ['ROMANCE', 'Romance'],
+]
+
+function splitBucket(entry) {
+  return entry?.category === 'ROMANCE' ? 'ROMANCE' : 'NON_ROMANCE'
+}
+
+// Romance search queries anime and manga separately. Alternate them so neither
+// media type dominates the combined list while keeping each side's relevance.
+function mergeRomanceResults(anime, manga) {
+  const merged = []
+  const seen = new Set()
+  const max = Math.max(anime.length, manga.length)
+  for (let index = 0; index < max && merged.length < 12; index += 1) {
+    for (const item of [anime[index], manga[index]]) {
+      if (!item) continue
+      const id = Number(item.anilist_id)
+      if (seen.has(id)) continue
+      seen.add(id)
+      merged.push(item)
+      if (merged.length >= 12) break
+    }
+  }
+  return merged
+}
+
+function searchCacheKey(query, type, romanceMode) {
+  return `${romanceMode ? 'split' : 'single'}:${type}:${query.trim().toLowerCase()}`
 }
 
 function SearchResultRow({ result, inList, adding, onAdd }) {
@@ -222,16 +253,20 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
   )
 }
 
-export default function MyListView({ refreshKey, onDataChanged, notify }) {
+export default function MyListView({ refreshKey, onDataChanged, notify, romanceMode = false }) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(null)
   const [filter, setFilter] = useState('ALL')
 
+  const tabs = romanceMode ? SPLIT_TYPES : SEARCH_TYPES
+  const activeFilter = tabs.some(([value]) => value === filter) ? filter : tabs[0][0]
+
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [searchedQuery, setSearchedQuery] = useState('')
-  const [searchedType, setSearchedType] = useState('ALL')
+  const [searchedType, setSearchedType] = useState(tabs[0][0])
+  const [searchedMode, setSearchedMode] = useState(romanceMode)
   const [results, setResults] = useState([])
   const [searchLoading, setSearchLoading] = useState(false)
   const [searchError, setSearchError] = useState(null)
@@ -277,6 +312,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     return () => controller.abort()
   }, [refreshKey, fetchEntries])
 
+  useEffect(() => {
+    if (filter !== activeFilter) setFilter(activeFilter)
+  }, [filter, activeFilter])
+
   // Debounce typing before hitting the cached AniList search endpoint.
   useEffect(() => {
     const trimmed = query.trim()
@@ -296,13 +335,15 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       setSearchedQuery('')
       return undefined
     }
-    const typeKey = filter
-    const cacheKey = searchCacheKey(debouncedQuery, typeKey)
+    const typeKey = activeFilter
+    const mode = romanceMode
+    const cacheKey = searchCacheKey(debouncedQuery, typeKey, mode)
     const cached = searchCacheRef.current.get(cacheKey)
     if (cached) {
       setResults(cached)
       setSearchedQuery(debouncedQuery)
       setSearchedType(typeKey)
+      setSearchedMode(mode)
       setSearchError(null)
       setSearchLoading(false)
       return undefined
@@ -310,16 +351,52 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     const controller = new AbortController()
     setSearchLoading(true)
     setSearchError(null)
-    api
-      .searchAniList({
+    const fetchResults = async () => {
+      if (mode && typeKey === 'ROMANCE') {
+        const [anime, manga] = await Promise.allSettled([
+          api.searchAniList({
+            query: debouncedQuery,
+            mediaType: 'ANIME',
+            genre: 'Romance',
+            perPage: 8,
+            signal: controller.signal,
+          }),
+          api.searchAniList({
+            query: debouncedQuery,
+            mediaType: 'MANGA',
+            genre: 'Romance',
+            perPage: 8,
+            signal: controller.signal,
+          }),
+        ])
+        if (anime.status === 'rejected' && manga.status === 'rejected') {
+          throw anime.reason
+        }
+        return mergeRomanceResults(
+          anime.status === 'fulfilled' && Array.isArray(anime.value.results) ? anime.value.results : [],
+          manga.status === 'fulfilled' && Array.isArray(manga.value.results) ? manga.value.results : [],
+        )
+      }
+      if (mode) {
+        const data = await api.searchAniList({
+          query: debouncedQuery,
+          excludeGenre: 'Romance',
+          perPage: 8,
+          signal: controller.signal,
+        })
+        return Array.isArray(data.results) ? data.results : []
+      }
+      const data = await api.searchAniList({
         query: debouncedQuery,
         mediaType: typeKey === 'ALL' ? undefined : typeKey,
         perPage: 8,
         signal: controller.signal,
       })
-      .then((data) => {
+      return Array.isArray(data.results) ? data.results : []
+    }
+    fetchResults()
+      .then((list) => {
         if (controller.signal.aborted) return
-        const list = Array.isArray(data.results) ? data.results : []
         searchCacheRef.current.set(cacheKey, list)
         if (searchCacheRef.current.size > 40) {
           searchCacheRef.current.delete(searchCacheRef.current.keys().next().value)
@@ -327,6 +404,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         setResults(list)
         setSearchedQuery(debouncedQuery)
         setSearchedType(typeKey)
+        setSearchedMode(mode)
         setSearchLoading(false)
       })
       .catch((err) => {
@@ -335,10 +413,11 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         setResults([])
         setSearchedQuery(debouncedQuery)
         setSearchedType(typeKey)
+        setSearchedMode(mode)
         setSearchLoading(false)
       })
     return () => controller.abort()
-  }, [debouncedQuery, filter, searchRetryKey])
+  }, [debouncedQuery, activeFilter, romanceMode, searchRetryKey])
 
   const trimmedQuery = query.trim()
   const searchActive = trimmedQuery.length >= 2
@@ -347,23 +426,25 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     (searchLoading ||
       debouncedQuery !== trimmedQuery ||
       searchedQuery !== trimmedQuery ||
-      searchedType !== filter)
+      searchedType !== activeFilter ||
+      searchedMode !== romanceMode)
 
   const handleSearchTypeChange = (value) => {
-    if (value === filter) return
+    if (value === activeFilter) return
     setFilter(value)
     if (manualOpen) setManualOpen(false)
     const trimmed = query.trim()
     if (trimmed.length >= 2) {
-      // Switching All / Anime / Manga updates both the list and search immediately.
+      // Switching tabs updates both the list and search immediately.
       setDebouncedQuery(trimmed)
     } else {
       setSearchedType(value)
+      setSearchedMode(romanceMode)
     }
   }
 
   const retrySearch = () => {
-    searchCacheRef.current.delete(searchCacheKey(debouncedQuery, filter))
+    searchCacheRef.current.delete(searchCacheKey(debouncedQuery, activeFilter, romanceMode))
     setSearchRetryKey((key) => key + 1)
   }
 
@@ -379,19 +460,24 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     return new Set(entries.filter((entry) => entry.anilist_id == null).map((entry) => entry.title.trim().toLowerCase()))
   }, [entries])
 
-  const counts = useMemo(
-    () => ({
+  const counts = useMemo(() => {
+    if (romanceMode) {
+      return {
+        NON_ROMANCE: entries.filter((entry) => splitBucket(entry) === 'NON_ROMANCE').length,
+        ROMANCE: entries.filter((entry) => splitBucket(entry) === 'ROMANCE').length,
+      }
+    }
+    return {
       ALL: entries.length,
       ANIME: entries.filter((entry) => entry.media_type === 'ANIME').length,
       MANGA: entries.filter((entry) => entry.media_type === 'MANGA').length,
-    }),
-    [entries],
-  )
+    }
+  }, [entries, romanceMode])
 
-  const filtered = useMemo(
-    () => entries.filter((entry) => filter === 'ALL' || entry.media_type === filter),
-    [entries, filter],
-  )
+  const filtered = useMemo(() => {
+    if (romanceMode) return entries.filter((entry) => splitBucket(entry) === activeFilter)
+    return entries.filter((entry) => activeFilter === 'ALL' || entry.media_type === activeFilter)
+  }, [entries, activeFilter, romanceMode])
 
   const refreshAll = () => onDataChanged?.()
 
@@ -414,7 +500,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
     setAddingId(result.anilist_id)
     try {
       const created = await api.addEntry({ anilist_id: result.anilist_id })
-      notify?.(`Added “${created.title}” at rank #${created.rank_position}.`, 'success')
+      const listSuffix =
+        romanceMode && created.category ? ` in ${categoryLabel(created.category)}` : ''
+      notify?.(`Added “${created.title}” at rank #${created.rank_position}${listSuffix}.`, 'success')
     } catch (err) {
       if (err?.code === 'duplicate_entry') {
         notify?.(err.message || 'That title is already in your list.', 'info')
@@ -447,16 +535,27 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       const parsed = Number.parseInt(text, 10)
       return Number.isFinite(parsed) ? parsed : null
     }
+    const genres = manual.genres
+      .split(',')
+      .map((genre) => genre.trim())
+      .filter(Boolean)
     try {
-      const created = await api.addEntry({
+      const payload = {
         title,
         media_type: manual.media_type,
         status: manual.status,
         total_units: toNumberOrNull(manual.total_units),
         latest_aired_unit: toNumberOrNull(manual.latest_aired_unit),
         progress: toNumberOrNull(manual.progress) ?? 0,
-      })
-      notify?.(`Added “${created.title}” manually at rank #${created.rank_position}.`, 'success')
+      }
+      if (genres.length > 0) payload.genres = genres
+      const created = await api.addEntry(payload)
+      const listSuffix =
+        romanceMode && created.category ? ` in ${categoryLabel(created.category)}` : ''
+      notify?.(
+        `Added “${created.title}” manually at rank #${created.rank_position}${listSuffix}.`,
+        'success',
+      )
       setManual(EMPTY_MANUAL)
       setManualOpen(false)
       refreshAll()
@@ -468,15 +567,24 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
   }
 
   const handleRankSave = async (entryId, requestedRank) => {
-    const ordered = [...entries].sort((a, b) => (a.rank_position ?? 9999) - (b.rank_position ?? 9999))
-    const moving = ordered.find((entry) => entry.id === entryId)
-    if (!moving || ordered.length === 0) return
+    const moving = entries.find((entry) => entry.id === entryId)
+    if (!moving) return
+    const scopeId = splitBucket(moving)
+    const ordered = [...entries]
+      .filter((entry) => !romanceMode || splitBucket(entry) === scopeId)
+      .sort((a, b) => (a.rank_position ?? 9999) - (b.rank_position ?? 9999))
+    if (ordered.length === 0) return
     const targetRank = clampInt(requestedRank, 1, ordered.length)
     if (targetRank === moving.rank_position) return
 
     const rest = ordered.filter((entry) => entry.id !== entryId)
     rest.splice(targetRank - 1, 0, moving)
-    setEntries(rest.map((entry, index) => ({ ...entry, rank_position: index + 1 })))
+    const nextRanks = new Map(rest.map((entry, index) => [entry.id, index + 1]))
+    setEntries((prev) =>
+      prev.map((entry) =>
+        nextRanks.has(entry.id) ? { ...entry, rank_position: nextRanks.get(entry.id) } : entry,
+      ),
+    )
     setSavingRankId(entryId)
     try {
       await api.updateEntry(entryId, { rank_position: targetRank })
@@ -564,30 +672,54 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             <h1 className="mt-2 font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
               My List
             </h1>
-            <p className="mt-2.5 text-[13px] text-ink-600">
-              One definitive ranking — <span className="font-semibold text-ink">#1 is your favorite</span>. No tiers,
-              no ties.
-            </p>
+            {romanceMode ? (
+              <p className="mt-2.5 max-w-2xl text-[13px] text-ink-600">
+                Two separate rankings —{' '}
+                <span className="font-semibold text-ink">Romance</span> and{' '}
+                <span className="font-semibold text-ink">Non-Romance</span>. Each list starts at #1 on its own, with
+                anime and manga combined inside each list. They are never compared across lists.
+              </p>
+            ) : (
+              <p className="mt-2.5 text-[13px] text-ink-600">
+                One definitive ranking — <span className="font-semibold text-ink">#1 is your favorite</span>. No
+                tiers, no ties.
+              </p>
+            )}
           </div>
           <div className="hidden items-center gap-2 rounded-lg border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-3 py-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-ink-600 sm:flex">
             <ListOrdered size={14} className="text-brand-600" />
-            {counts.ALL} ranked {counts.ALL === 1 ? 'title' : 'titles'}
+            {romanceMode
+              ? `${counts.ROMANCE} romance · ${counts.NON_ROMANCE} non-romance`
+              : `${entries.length} ranked ${entries.length === 1 ? 'title' : 'titles'}`}
           </div>
         </div>
 
         <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-soft">
           <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 px-0.5">
-            <div className="segmented" role="group" aria-label="Filter list and search results by media type">
-              {SEARCH_TYPES.map(([value, label]) => (
+            <div
+              className="segmented"
+              role="group"
+              aria-label={
+                romanceMode
+                  ? 'Filter list and search results by ranking list'
+                  : 'Filter list and search results by media type'
+              }
+            >
+              {tabs.map(([value, label]) => (
                 <button
                   key={value}
                   type="button"
-                  aria-pressed={filter === value}
+                  aria-pressed={activeFilter === value}
                   onClick={() => handleSearchTypeChange(value)}
-                  className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
+                  className={cn('segmented-btn', activeFilter === value && 'segmented-btn-active')}
                 >
                   {label}
-                  <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
+                  <span
+                    className={cn(
+                      'ml-1 tabular-nums',
+                      activeFilter === value ? 'text-brand-300' : 'text-ink-400',
+                    )}
+                  >
                     {counts[value]}
                   </span>
                 </button>
@@ -625,8 +757,18 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     setSearchRetryKey((key) => key + 1)
                   }
                 }}
-                placeholder="Add anime or manga — search AniList…"
-                aria-label="Search AniList to add anime or manga"
+                placeholder={
+                  romanceMode
+                    ? activeFilter === 'ROMANCE'
+                      ? 'Add romance anime or manga — search AniList…'
+                      : 'Add non-romance anime or manga — search AniList…'
+                    : 'Add anime or manga — search AniList…'
+                }
+                aria-label={
+                  romanceMode
+                    ? `Search AniList for ${categoryLabel(activeFilter).toLowerCase()} anime and manga`
+                    : 'Search AniList to add anime or manga'
+                }
                 className="field h-11 pl-10 pr-10 text-[13.5px]"
               />
               {query && (
@@ -772,6 +914,33 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     className="field h-10"
                   />
                 </div>
+                <div className="sm:col-span-3">
+                  <label
+                    htmlFor="manual-genres"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
+                    Genres
+                  </label>
+                  <input
+                    id="manual-genres"
+                    type="text"
+                    value={manual.genres}
+                    onChange={handleManualChange('genres')}
+                    placeholder={
+                      romanceMode
+                        ? 'Comma separated — include Romance to put it in the Romance list'
+                        : 'Comma separated, e.g. Action, Romance'
+                    }
+                    maxLength={200}
+                    className="field h-10"
+                  />
+                  {romanceMode && (
+                    <p className="mt-1 text-[10.5px] text-ink-500">
+                      The Romance split files titles by genre: include <strong>Romance</strong> for the Romance list,
+                      otherwise it goes to Non-Romance.
+                    </p>
+                  )}
+                </div>
               </div>
               {manualError && (
                 <div
@@ -800,7 +969,16 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                 <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
                   {searchPending || searchLoading
                     ? 'Searching AniList…'
-                    : `AniList ${searchedType === 'ALL' ? '' : `${searchedType.toLowerCase()} `}results for “${searchedQuery || trimmedQuery}”`}
+                    : (() => {
+                        const scope = searchedMode
+                          ? searchedType === 'ROMANCE'
+                            ? 'romance '
+                            : 'non-romance '
+                          : searchedType === 'ALL'
+                            ? ''
+                            : `${searchedType.toLowerCase()} `
+                        return `AniList ${scope}results for “${searchedQuery || trimmedQuery}”`
+                      })()}
                 </span>
                 {!searchPending && !searchLoading && !searchError && results.length > 0 && (
                   <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
@@ -862,13 +1040,26 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
               ) : (
                 <div className="rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-4 py-7 text-center">
                   <p className="text-[13px] font-medium text-ink-800">
-                    No {searchedType === 'ANIME' ? 'anime' : searchedType === 'MANGA' ? 'manga' : 'titles'} found for “
-                    {searchedQuery || trimmedQuery}”.
+                    No{' '}
+                    {searchedMode
+                      ? searchedType === 'ROMANCE'
+                        ? 'romance titles'
+                        : 'non-romance titles'
+                      : searchedType === 'ANIME'
+                        ? 'anime'
+                        : searchedType === 'MANGA'
+                          ? 'manga'
+                          : 'titles'}{' '}
+                    found for “{searchedQuery || trimmedQuery}”.
                   </p>
                   <p className="mt-1 text-[11.5px] text-ink-500">
-                    {searchedType !== 'ALL'
-                      ? `Try switching the filter to All, or a different title.`
-                      : 'Try a shorter title, the romaji name, or add it manually.'}
+                    {searchedMode
+                      ? `Try the ${categoryLabel(
+                          searchedType === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE',
+                        )} tab, or a different title.`
+                      : searchedType !== 'ALL'
+                        ? 'Try switching the filter to All, or a different title.'
+                        : 'Try a shorter title, the romaji name, or add it manually.'}
                   </p>
                 </div>
               )}
@@ -883,10 +1074,16 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
               Drag a row to reorder, or click a rank number to jump to an exact position.
             </p>
           </div>
-          {filter !== 'ALL' && (
+          {romanceMode ? (
             <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
-              Showing {filtered.length} of {counts.ALL} · {filter === 'ANIME' ? 'anime' : 'manga'} only
+              {categoryLabel(activeFilter)} ranking · {filtered.length} {filtered.length === 1 ? 'title' : 'titles'}
             </div>
+          ) : (
+            activeFilter !== 'ALL' && (
+              <div className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
+                Showing {filtered.length} of {entries.length} · {mediaLabel(activeFilter).toLowerCase()} only
+              </div>
+            )
           )}
         </div>
 
@@ -927,15 +1124,31 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         ) : filtered.length === 0 ? (
           <div className="rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-5 py-10 text-center">
             <p className="text-[13px] text-ink-700">
-              No {filter === 'ANIME' ? 'anime' : 'manga'} in your list yet.
+              No{' '}
+              {romanceMode
+                ? categoryLabel(activeFilter).toLowerCase()
+                : activeFilter === 'ANIME'
+                  ? 'anime'
+                  : 'manga'}{' '}
+              titles in your list yet.
             </p>
-            <button
-              type="button"
-              onClick={() => handleSearchTypeChange('ALL')}
-              className="btn-ghost mt-3 h-8 px-3 text-[12px]"
-            >
-              Show all {counts.ALL} titles
-            </button>
+            {romanceMode ? (
+              <button
+                type="button"
+                onClick={() => handleSearchTypeChange(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')}
+                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
+              >
+                Show {categoryLabel(activeFilter === 'ROMANCE' ? 'NON_ROMANCE' : 'ROMANCE')} list
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => handleSearchTypeChange('ALL')}
+                className="btn-ghost mt-3 h-8 px-3 text-[12px]"
+              >
+                Show all {counts.ALL} titles
+              </button>
+            )}
           </div>
         ) : (
           <div className="space-y-2.5">
@@ -981,7 +1194,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
 
                   <RankControl
                     entry={entry}
-                    maxRank={entries.length}
+                    maxRank={romanceMode ? filtered.length : entries.length}
                     disabled={savingRankId != null}
                     onSave={(nextRank) => handleRankSave(entry.id, nextRank)}
                   />
@@ -1091,7 +1304,12 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
       {detailEntry && (
         <EntryDetailModal
           entry={detailEntry}
-          totalRanked={entries.length}
+          totalRanked={
+            romanceMode
+              ? entries.filter((entry) => splitBucket(entry) === splitBucket(detailEntry)).length
+              : entries.length
+          }
+          rankScope={romanceMode ? categoryLabel(splitBucket(detailEntry)) : null}
           onClose={() => setDetailEntry(null)}
           onSaved={refreshAll}
           onDeleted={refreshAll}

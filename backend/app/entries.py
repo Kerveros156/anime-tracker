@@ -10,8 +10,11 @@ from typing import Any
 from . import anilist
 from .db import db_path, db_session, read_session, utc_now_iso
 from .errors import DuplicateEntryError, EntryError, NotFoundError, ValidationError
+from .settings import get_setting
 
 MEDIA_TYPES = ("ANIME", "MANGA")
+LIST_FILTER_TYPES = ("ANIME", "MANGA", "ROMANCE", "NON_ROMANCE")
+CATEGORY_ORDER = ("NON_ROMANCE", "ROMANCE")
 STATUSES = ("RELEASING", "FINISHED", "NOT_YET_RELEASED", "HIATUS", "CANCELLED")
 
 # Columns a client (or a chat tool) may change after an entry exists.
@@ -38,7 +41,36 @@ _UPDATABLE_FIELDS = {
 # ---------------------------------------------------------------------------
 
 
-def row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
+def is_romance_genres(genres: Any) -> bool:
+    if not isinstance(genres, list):
+        if isinstance(genres, str):
+            try:
+                genres = json.loads(genres)
+            except (TypeError, ValueError):
+                genres = [part.strip() for part in genres.split(",") if part.strip()]
+        else:
+            genres = []
+    return any(str(genre).strip().casefold() == "romance" for genre in genres or [])
+
+
+def entry_category(media_type: str | None, genres: Any) -> str:
+    """Return the ranking bucket for an entry.
+
+    When the Romance split is enabled, entries are ranked in two lists:
+    ``ROMANCE`` (romance anime and manga combined) and ``NON_ROMANCE``
+    (everything else). Media type is irrelevant to the bucket.
+    """
+
+    del media_type
+    return "ROMANCE" if is_romance_genres(genres) else "NON_ROMANCE"
+
+
+def romance_category_enabled(conn: sqlite3.Connection) -> bool:
+    value = get_setting(conn, "romance_category", "0")
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def row_to_entry(row: sqlite3.Row, *, romance_mode: bool = False) -> dict[str, Any]:
     data = dict(row)
     data["user_completed"] = bool(data.get("user_completed"))
     data["progress"] = int(data.get("progress") or 0)
@@ -51,6 +83,10 @@ def row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
             data["genres"] = []
     elif not isinstance(raw_genres, list):
         data["genres"] = []
+    data["category"] = entry_category(data.get("media_type"), data.get("genres"))
+    data["overall_rank_position"] = data.get("rank_position")
+    if romance_mode and data.get("category_rank") is not None:
+        data["rank_position"] = data["category_rank"]
     raw_seasons = data.get("season_ids")
     if isinstance(raw_seasons, str):
         try:
@@ -277,6 +313,17 @@ def _clean_media_type(media_type: str | None, *, required: bool = True) -> str |
     return value
 
 
+def _clean_list_filter(media_type: str | None) -> str | None:
+    if media_type is None:
+        return None
+    value = str(media_type).strip().upper()
+    if not value or value == "ALL":
+        return None
+    if value not in LIST_FILTER_TYPES:
+        raise ValidationError("media_type must be ANIME, MANGA, ROMANCE, or NON_ROMANCE.")
+    return value
+
+
 def _valid_status(status: str | None, *, default: str = "FINISHED") -> str:
     if status is None:
         return default
@@ -341,28 +388,38 @@ def _title_key(title: str) -> str:
 
 
 def list_entries(media_type: str | None = None) -> list[dict[str, Any]]:
-    type_filter = _clean_media_type(media_type, required=False)
+    type_filter = _clean_list_filter(media_type)
     with read_session() as conn:
-        if type_filter:
-            rows = conn.execute(
-                "SELECT * FROM media_entries WHERE media_type = ? "
-                "ORDER BY (rank_position IS NULL), rank_position ASC, id ASC",
-                (type_filter,),
-            ).fetchall()
+        romance_mode = romance_category_enabled(conn)
+        rows = conn.execute(
+            "SELECT * FROM media_entries "
+            "ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
+        ).fetchall()
+        entries = [row_to_entry(row, romance_mode=romance_mode) for row in rows]
+    if type_filter:
+        if type_filter in ("ROMANCE", "NON_ROMANCE"):
+            entries = [entry for entry in entries if entry["category"] == type_filter]
         else:
-            rows = conn.execute(
-                "SELECT * FROM media_entries "
-                "ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
-            ).fetchall()
-        return [row_to_entry(row) for row in rows]
+            entries = [entry for entry in entries if entry["media_type"] == type_filter]
+    if romance_mode:
+        category_index = {category: index for index, category in enumerate(CATEGORY_ORDER)}
+        entries.sort(
+            key=lambda entry: (
+                category_index.get(entry["category"], len(CATEGORY_ORDER)),
+                entry["rank_position"] if entry["rank_position"] is not None else 10**9,
+                entry["id"],
+            )
+        )
+    return entries
 
 
 def get_entry(entry_id: int) -> dict[str, Any]:
     with read_session() as conn:
         row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
+        romance_mode = romance_category_enabled(conn)
     if not row:
         raise NotFoundError(f"Entry #{entry_id} was not found.")
-    return row_to_entry(row)
+    return row_to_entry(row, romance_mode=romance_mode)
 
 
 def is_active_entry(entry: dict[str, Any]) -> bool:
@@ -398,7 +455,8 @@ def find_entry_by_title(conn: sqlite3.Connection, title: str) -> dict[str, Any] 
     rows = conn.execute(
         "SELECT * FROM media_entries ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
     ).fetchall()
-    entries = [row_to_entry(row) for row in rows]
+    romance_mode = romance_category_enabled(conn)
+    entries = [row_to_entry(row, romance_mode=romance_mode) for row in rows]
 
     for entry in entries:
         if _title_key(entry["title"]) == target:
@@ -415,8 +473,16 @@ def find_entry_by_title(conn: sqlite3.Connection, title: str) -> dict[str, Any] 
 # ---------------------------------------------------------------------------
 
 
-def normalize_ranks(conn: sqlite3.Connection) -> list[int]:
-    """Make ``rank_position`` strictly contiguous (1..N), ordered by rank then id."""
+def _row_category(row: sqlite3.Row) -> str:
+    try:
+        genres = json.loads(row["genres"] or "[]")
+    except (TypeError, ValueError):
+        genres = []
+    return entry_category(row["media_type"], genres)
+
+
+def _normalize_global_ranks(conn: sqlite3.Connection) -> list[int]:
+    """Make the global ``rank_position`` column strictly contiguous (1..N)."""
 
     rows = conn.execute(
         "SELECT id, rank_position FROM media_entries "
@@ -431,18 +497,105 @@ def normalize_ranks(conn: sqlite3.Connection) -> list[int]:
     return ordered_ids
 
 
+def _normalize_category_ranks(conn: sqlite3.Connection) -> dict[str, list[int]]:
+    """Make ``category_rank`` contiguous within each category, ordered by rank then id."""
+
+    rows = conn.execute(
+        "SELECT id, category_rank, media_type, genres FROM media_entries "
+        "ORDER BY (category_rank IS NULL), category_rank ASC, id ASC"
+    ).fetchall()
+    original = {row["id"]: row["category_rank"] for row in rows}
+    per_category: dict[str, list[int]] = {category: [] for category in CATEGORY_ORDER}
+    for row in rows:
+        per_category[_row_category(row)].append(row["id"])
+    for category in CATEGORY_ORDER:
+        for position, entry_id in enumerate(per_category[category], start=1):
+            if original.get(entry_id) != position:
+                conn.execute(
+                    "UPDATE media_entries SET category_rank = ? WHERE id = ?",
+                    (position, entry_id),
+                )
+    return per_category
+
+
+def _reset_category_ranks_from_global(conn: sqlite3.Connection) -> dict[str, int]:
+    """Assign each category's ranks from the current global order, preserving it."""
+
+    rows = conn.execute(
+        "SELECT id, media_type, genres FROM media_entries "
+        "ORDER BY (rank_position IS NULL), rank_position ASC, id ASC"
+    ).fetchall()
+    counts = {category: 0 for category in CATEGORY_ORDER}
+    for row in rows:
+        category = _row_category(row)
+        counts[category] += 1
+        conn.execute(
+            "UPDATE media_entries SET category_rank = ? WHERE id = ?",
+            (counts[category], row["id"]),
+        )
+    return counts
+
+
+def apply_romance_mode(conn: sqlite3.Connection, enabled: bool) -> None:
+    """Re-partition rankings when the Romance split setting changes."""
+
+    _normalize_global_ranks(conn)
+    if enabled:
+        _reset_category_ranks_from_global(conn)
+    else:
+        _normalize_category_ranks(conn)
+
+
+def normalize_ranks(conn: sqlite3.Connection) -> list[int]:
+    """Make active rankings strictly contiguous, ordered by rank then id.
+
+    In standard mode this renumbers the single global ranking. With the
+    Romance split enabled, the two lists (Non-Romance and Romance) each keep
+    their own contiguous 1..N ranking in ``category_rank``.
+    """
+
+    if romance_category_enabled(conn):
+        _normalize_global_ranks(conn)
+        per_category = _normalize_category_ranks(conn)
+        return [entry_id for category in CATEGORY_ORDER for entry_id in per_category[category]]
+    return _normalize_global_ranks(conn)
+
+
 def move_entry_to_rank(conn: sqlite3.Connection, entry_id: int, target_rank: int) -> int:
     """Remove the entry and reinsert it at ``target_rank`` (1-based, clamped).
 
-    Every other entry shifts and all ranks are renumbered 1..N. Returns the
-    final rank the entry landed at.
+    In standard mode every other entry shifts in one global ranking. With the
+    Romance split enabled, only entries in the same list (Romance or
+    Non-Romance) shift. Returns the final rank the entry landed at.
     """
 
     try:
         target = int(target_rank)
     except (TypeError, ValueError):
         raise ValidationError("rank_position must be a whole number.") from None
-    ordered_ids = normalize_ranks(conn)
+    if romance_category_enabled(conn):
+        row = conn.execute(
+            "SELECT id, media_type, genres FROM media_entries WHERE id = ?", (int(entry_id),)
+        ).fetchone()
+        if not row:
+            raise NotFoundError(f"Entry #{entry_id} was not found.")
+        if target < 1:
+            raise ValidationError("rank_position must be 1 or greater.")
+        category = _row_category(row)
+        per_category = _normalize_category_ranks(conn)
+        ordered_ids = per_category.get(category, [])
+        if entry_id not in ordered_ids:
+            raise NotFoundError(f"Entry #{entry_id} was not found.")
+        target = min(target, len(ordered_ids))
+        ordered_ids.remove(entry_id)
+        ordered_ids.insert(target - 1, entry_id)
+        for position, current_id in enumerate(ordered_ids, start=1):
+            conn.execute(
+                "UPDATE media_entries SET category_rank = ? WHERE id = ?",
+                (position, current_id),
+            )
+        return target
+    ordered_ids = _normalize_global_ranks(conn)
     if entry_id not in ordered_ids:
         raise NotFoundError(f"Entry #{entry_id} was not found.")
     if target < 1:
@@ -463,7 +616,8 @@ def move_entry_to_rank(conn: sqlite3.Connection, entry_id: int, target_rank: int
 
 
 def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[str, Any]:
-    ordered_ids = normalize_ranks(conn)
+    romance_mode = romance_category_enabled(conn)
+    ordered_ids = _normalize_global_ranks(conn)
     next_rank = len(ordered_ids) + 1
     cursor = conn.execute(
         """
@@ -496,8 +650,10 @@ def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[
             json.dumps(values.get("next_release"), ensure_ascii=False),
         ),
     )
+    if romance_mode:
+        _normalize_category_ranks(conn)
     row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (cursor.lastrowid,)).fetchone()
-    return row_to_entry(row)
+    return row_to_entry(row, romance_mode=romance_mode)
 
 
 def _media_values(
@@ -564,6 +720,7 @@ def add_entry_from_anilist(
     anilist_id = int(media["anilist_id"])
     season_ids = _clean_season_ids(media.get("season_ids"))
     with db_session() as conn:
+        romance_mode = romance_category_enabled(conn)
         existing_row = conn.execute(
             "SELECT * FROM media_entries WHERE anilist_id = ?", (anilist_id,)
         ).fetchone()
@@ -574,13 +731,13 @@ def add_entry_from_anilist(
                 "SELECT * FROM media_entries WHERE anilist_id IS NOT NULL"
             ).fetchall()
             for candidate in rows:
-                candidate_entry = row_to_entry(candidate)
+                candidate_entry = row_to_entry(candidate, romance_mode=romance_mode)
                 candidate_seasons = set(candidate_entry["season_ids"]) or {int(candidate_entry["anilist_id"])}
                 if wanted & candidate_seasons:
                     existing_row = candidate
                     break
         if existing_row:
-            existing = row_to_entry(existing_row)
+            existing = row_to_entry(existing_row, romance_mode=romance_mode)
             if not update_existing:
                 raise DuplicateEntryError(
                     f"“{existing['title']}” is already in your list.", entry_id=existing["id"]
@@ -673,6 +830,11 @@ def _apply_update(
     conn: sqlite3.Connection, existing: dict[str, Any], fields: dict[str, Any]
 ) -> dict[str, Any]:
     updates: dict[str, Any] = {}
+    romance_mode = romance_category_enabled(conn)
+    old_category = existing.get("category") or entry_category(
+        existing.get("media_type"), existing.get("genres")
+    )
+    new_category = old_category
 
     if "title" in fields and fields["title"] is not None:
         title = " ".join(str(fields["title"]).split())
@@ -730,7 +892,12 @@ def _apply_update(
                 genres = parsed if isinstance(parsed, list) else [genres]
             except ValueError:
                 genres = [g.strip() for g in genres.split(",") if g.strip()]
-        updates["genres"] = json.dumps([str(g) for g in genres][:20], ensure_ascii=False)
+        clean_genres = [str(g) for g in genres][:20]
+        updates["genres"] = json.dumps(clean_genres, ensure_ascii=False)
+        new_category = entry_category(existing.get("media_type"), clean_genres)
+
+    if romance_mode and new_category != old_category:
+        updates["category_rank"] = None
 
     existing_seasons = existing.get("seasons") or []
     grouped = len(existing_seasons) > 1
@@ -785,18 +952,21 @@ def _apply_update(
             f"UPDATE media_entries SET {assignments} WHERE id = ?",
             (*updates.values(), existing["id"]),
         )
+        if romance_mode:
+            _normalize_category_ranks(conn)
     row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (existing["id"],)).fetchone()
-    return row_to_entry(row)
+    return row_to_entry(row, romance_mode=romance_mode)
 
 
 def update_entry(entry_id: int, payload: dict[str, Any]) -> dict[str, Any]:
     """Apply a partial update (PATCH). A rank_position triggers a clean reorder."""
 
     with db_session() as conn:
+        romance_mode = romance_category_enabled(conn)
         row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
         if not row:
             raise NotFoundError(f"Entry #{entry_id} was not found.")
-        existing = row_to_entry(row)
+        existing = row_to_entry(row, romance_mode=romance_mode)
         updates = {key: value for key, value in payload.items() if key in _UPDATABLE_FIELDS}
         updated = _apply_update(conn, existing, updates) if updates else existing
         if "rank_position" in payload and payload["rank_position"] is not None:
@@ -807,10 +977,13 @@ def update_entry(entry_id: int, payload: dict[str, Any]) -> dict[str, Any]:
 
 def delete_entry(entry_id: int) -> None:
     with db_session() as conn:
+        romance_mode = romance_category_enabled(conn)
         cursor = conn.execute("DELETE FROM media_entries WHERE id = ?", (int(entry_id),))
         if cursor.rowcount == 0:
             raise NotFoundError(f"Entry #{entry_id} was not found.")
-        normalize_ranks(conn)
+        _normalize_global_ranks(conn)
+        if romance_mode:
+            _normalize_category_ranks(conn)
 
 
 # ---------------------------------------------------------------------------
@@ -861,8 +1034,9 @@ def _write_refreshed_media(
     season_ids = _clean_season_ids(media.get("season_ids"))
     if len(season_ids) < 2:
         season_ids = [int(anilist_id)]
+    romance_mode = romance_category_enabled(conn)
     row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
-    existing = row_to_entry(row) if row else {}
+    existing = row_to_entry(row, romance_mode=romance_mode) if row else {}
     old_seasons = existing.get("seasons") or []
     progress = int(existing.get("progress") or 0)
     user_completed = bool(existing.get("user_completed"))
@@ -914,13 +1088,20 @@ def _write_refreshed_media(
             bool(season["completed"]) for season in seasons_payload
         )
 
+    leaked_genres = media.get("genres") or []
+    new_category = entry_category(
+        existing.get("media_type") or media.get("media_type"), leaked_genres
+    )
+    category_rank = existing.get("category_rank")
+    if romance_mode and new_category != existing.get("category"):
+        category_rank = None
     conn.execute(
         """
         UPDATE media_entries SET
             title = ?, cover_image = ?, status = ?, total_units = ?,
             latest_aired_unit = ?, next_airing_at = ?, next_airing_episode = ?,
             next_release = ?, genres = ?, season_ids = ?, seasons = ?, progress = ?,
-            user_completed = ?, last_synced_at = ?
+            user_completed = ?, last_synced_at = ?, category_rank = ?
         WHERE id = ?
         """,
         (
@@ -932,15 +1113,18 @@ def _write_refreshed_media(
             media.get("next_airing_at"),
             media.get("next_airing_episode"),
             json.dumps(media.get("next_release"), ensure_ascii=False),
-            json.dumps(media.get("genres") or [], ensure_ascii=False),
+            json.dumps(leaked_genres, ensure_ascii=False),
             json.dumps(season_ids),
             json.dumps(seasons_payload, ensure_ascii=False),
             progress,
             int(user_completed),
             synced_at,
+            category_rank,
             entry_id,
         ),
     )
+    if romance_mode:
+        _normalize_category_ranks(conn)
 
 
 # Entries that failed a best-effort legacy refresh in this process; avoids

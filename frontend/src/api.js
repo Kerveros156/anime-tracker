@@ -146,10 +146,12 @@ export const api = {
       onEvent,
     }),
 
-  searchAniList: ({ query, mediaType, page = 1, perPage = 10, signal }) => {
+  searchAniList: ({ query, mediaType, genre, excludeGenre, page = 1, perPage = 10, signal }) => {
     const params = new URLSearchParams()
     if (query) params.set('query', query)
     if (mediaType) params.set('media_type', mediaType)
+    if (genre) params.set('genre', genre)
+    if (excludeGenre) params.set('exclude_genre', excludeGenre)
     params.set('page', String(page))
     params.set('per_page', String(perPage))
     return request(`/api/anilist/search?${params.toString()}`, { signal })
