@@ -71,7 +71,7 @@ function ProgressControl({ entry, disabled, onCommit }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex items-center overflow-hidden rounded-xl border-[1.5px] border-ink bg-paper-50 shadow-[2px_2px_0_0_rgba(23,19,13,0.16)]">
+      <div className="flex items-center overflow-hidden rounded-xl border-[1.5px] border-ink bg-paper-50 shadow-tiny">
         <button
           type="button"
           onClick={() => onCommit(Math.max(0, Number(entry.progress || 0) - 1))}
@@ -150,7 +150,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
   return (
     <article
       className={cn(
-        'group relative overflow-hidden rounded-xl border-[1.5px] border-ink/20 bg-paper-50 shadow-[3px_3px_0_0_rgba(23,19,13,0.1)] transition-all duration-200 hover:border-ink hover:shadow-ink',
+        'group relative overflow-hidden rounded-xl border-[1.5px] border-ink/20 bg-paper-50 shadow-card transition-all duration-200 hover:border-ink hover:shadow-ink',
         busy && 'opacity-75',
       )}
     >
@@ -175,7 +175,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
             src={entry.cover_image}
             alt={entry.title}
             mediaType={entry.media_type}
-            className="aspect-[2/3] w-full rounded-lg border-[1.5px] border-ink/70 shadow-[3px_3px_0_0_rgba(23,19,13,0.22)] transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:-rotate-1"
+            className="aspect-[2/3] w-full rounded-lg border-[1.5px] border-ink/70 shadow-frame transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:-rotate-1"
             iconSize={22}
           />
         </button>
@@ -274,7 +274,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
                 'inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] px-3 text-[12px] font-semibold transition-all active:translate-x-px active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50',
                 completed
                   ? 'border-emerald-700/40 bg-emerald-600/10 text-emerald-800 hover:bg-emerald-600/15'
-                  : 'border-ink/30 bg-paper-50 text-ink-800 shadow-[2px_2px_0_0_rgba(23,19,13,0.14)] hover:border-emerald-700/50 hover:bg-emerald-100/60 hover:text-emerald-900 hover:shadow-none',
+                  : 'border-ink/30 bg-paper-50 text-ink-800 shadow-xs hover:border-emerald-700/50 hover:bg-emerald-100/60 hover:text-emerald-900 hover:shadow-none',
               )}
             >
               <Check size={13} />
@@ -545,7 +545,7 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
           </div>
         ) : entries.length === 0 ? (
           <div className="panel flex flex-col items-center px-6 py-14 text-center">
-            <div className="flex h-14 w-14 -rotate-3 items-center justify-center rounded-[10px] border-2 border-emerald-800 bg-emerald-600 text-paper-50 shadow-seal">
+            <div className="flex h-14 w-14 -rotate-3 items-center justify-center rounded-[10px] border-2 border-emerald-800 bg-emerald-600 text-emerald-fg shadow-seal">
               <Check size={24} strokeWidth={2.4} />
             </div>
             <h3 className="mt-4 font-display text-[22px] font-extrabold tracking-tight text-ink">

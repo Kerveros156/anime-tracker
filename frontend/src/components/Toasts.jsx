@@ -32,14 +32,14 @@ export default function Toasts({ toasts, onDismiss }) {
           <div
             key={toast.id}
             role="status"
-            className={`pointer-events-auto flex animate-slide-in-right items-start gap-3 rounded-xl border-[1.5px] border-l-4 ${style.accent} border-ink bg-ink px-4 py-3 text-[13px] text-paper-100 shadow-float`}
+            className={`toast-shell pointer-events-auto flex animate-slide-in-right items-start gap-3 rounded-xl border-[1.5px] border-l-4 ${style.accent} border-ink px-4 py-3 text-[13px] shadow-float`}
           >
             <Icon size={17} className={`mt-0.5 shrink-0 ${style.iconClass}`} />
             <p className="min-w-0 flex-1 leading-relaxed">{toast.message}</p>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="-mr-1 -mt-0.5 rounded-lg p-1 text-paper-300/60 transition-colors hover:bg-paper/10 hover:text-paper-50"
+              className="-mr-1 -mt-0.5 rounded-lg p-1 text-night-300/60 transition-colors hover:bg-night-50/10 hover:text-night-50"
               aria-label="Dismiss notification"
             >
               <X size={14} />

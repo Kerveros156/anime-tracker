@@ -8,6 +8,7 @@ import {
   Download,
   HardDriveDownload,
   Loader2,
+  Palette,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -16,6 +17,7 @@ import {
 } from 'lucide-react'
 import { api } from '../api'
 import { cn } from '../lib/format'
+import { THEMES, normalizeTheme } from '../themes'
 
 const MIN_CTX = 2048
 const MAX_CTX = 65536
@@ -45,6 +47,68 @@ function formatCtx(value) {
   return String(num)
 }
 
+function ThemePreview({ theme }) {
+  const p = theme.preview
+  return (
+    <div
+      aria-hidden="true"
+      data-theme={theme.id}
+      className="relative flex h-[96px] w-full overflow-hidden"
+      style={{
+        background: p.bg,
+        backgroundImage: p.pattern,
+        backgroundSize: p.patternSize,
+        border: `1.5px solid ${p.border}`,
+        borderRadius: p.radius,
+        fontFamily: p.font,
+      }}
+    >
+      <div
+        className="flex w-[27%] flex-col gap-1.5 p-2"
+        style={{ background: p.side, borderRight: `1px solid ${p.sideBorder}` }}
+      >
+        <span className="flex items-center gap-1">
+          <span className="h-3 w-3" style={{ background: p.accent, borderRadius: p.radius }} />
+          <span className="h-1.5 w-6 rounded-full" style={{ background: p.onSide, opacity: 0.85 }} />
+        </span>
+        <span className="mt-1 h-1.5 w-full rounded-full" style={{ background: p.accent, opacity: 0.9 }} />
+        <span className="h-1.5 w-3/4 rounded-full" style={{ background: p.onSide, opacity: 0.3 }} />
+        <span className="h-1.5 w-2/3 rounded-full" style={{ background: p.onSide, opacity: 0.3 }} />
+        <span className="mt-auto h-3 w-full" style={{ background: p.chip, borderRadius: p.radius }} />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 p-2">
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="h-2 w-1/2 rounded-full" style={{ background: p.text, opacity: 0.9 }} />
+          <span className="h-3 w-7" style={{ background: p.accent, borderRadius: p.radius }} />
+        </div>
+        <div className="flex min-h-0 flex-1 gap-1.5">
+          <div
+            className="flex min-w-0 flex-1 flex-col gap-1 p-1.5"
+            style={{
+              background: p.card,
+              border: `1px solid ${p.cardBorder}`,
+              borderRadius: p.radius,
+              boxShadow: p.cardShadow,
+            }}
+          >
+            <span className="h-1.5 w-3/4 rounded-full" style={{ background: p.text, opacity: 0.75 }} />
+            <span className="h-1.5 w-1/2 rounded-full" style={{ background: p.text, opacity: 0.3 }} />
+            <span className="mt-auto h-2.5 w-9" style={{ background: p.accent, borderRadius: p.radius }} />
+          </div>
+          <div className="flex w-6 flex-col gap-1">
+            <span className="h-4 w-full" style={{ background: p.chip, borderRadius: p.radius }} />
+            <span
+              className="h-4 w-full"
+              style={{ background: p.card, border: `1px solid ${p.cardBorder}`, borderRadius: p.radius }}
+            />
+            <span className="mt-auto h-2 w-full" style={{ background: p.accent, borderRadius: p.radius, opacity: 0.85 }} />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function SettingsModal({
   open,
   onClose,
@@ -60,6 +124,8 @@ export default function SettingsModal({
   onCheckUpdates,
   onOpenUpdateModal,
   onOpenModels,
+  theme,
+  onThemeChange,
 }) {
   const [numCtx, setNumCtx] = useState(settings?.num_ctx ?? 32768)
   const [keepAlive, setKeepAlive] = useState(settings?.keep_alive ?? '5m')
@@ -105,6 +171,8 @@ export default function SettingsModal({
     if (!settings) return false
     return Number(settings.num_ctx) !== Number(numCtx) || String(settings.keep_alive) !== keepAliveTrimmed
   }, [settings, numCtx, keepAliveTrimmed])
+
+  const activeTheme = normalizeTheme(theme ?? settings?.ui_theme)
 
   if (!open) return null
 
@@ -213,6 +281,56 @@ export default function SettingsModal({
         </div>
 
         <div className="max-h-[calc(100vh-88px)] space-y-4 overflow-y-auto p-5 sm:max-h-[calc(100vh-160px)] sm:p-6">
+          {/* Appearance / themes */}
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
+            <div className="flex items-start gap-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-brand-50 text-brand-700">
+                <Palette size={16} />
+              </span>
+              <div>
+                <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Appearance</h3>
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-500">
+                  Pick a look for the interface. Changes apply instantly and are remembered on this PC.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              {THEMES.map((theme) => {
+                const active = theme.id === activeTheme
+                return (
+                  <button
+                    key={theme.id}
+                    type="button"
+                    onClick={() => onThemeChange?.(theme.id)}
+                    aria-pressed={active}
+                    className={cn(
+                      'group overflow-hidden rounded-2xl border-[1.5px] p-1.5 text-left transition-all',
+                      active
+                        ? 'border-ink bg-paper-100 shadow-nav'
+                        : 'border-ink/20 bg-paper-50 hover:border-ink hover:bg-paper-100',
+                    )}
+                  >
+                    <ThemePreview theme={theme} />
+                    <div className="px-1.5 pb-1 pt-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display text-[13.5px] font-bold tracking-tight text-ink">
+                          {theme.name}
+                        </span>
+                        {active && (
+                          <span className="chip border border-brand-600/40 bg-brand-50 text-[9px] text-brand-800">
+                            Active
+                          </span>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-snug text-ink-500">{theme.tagline}</p>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
           {/* Engine / context window */}
           <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
@@ -280,7 +398,7 @@ export default function SettingsModal({
                 }}
                 className="range-brand mt-4 w-full"
                 style={{
-                  background: `linear-gradient(to right, #cf452b 0%, #cf452b ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(23,19,13,0.13) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(23,19,13,0.13) 100%)`,
+                  background: `linear-gradient(to right, rgb(var(--brand-500)) 0%, rgb(var(--brand-500)) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgb(var(--ink) / 0.13) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgb(var(--ink) / 0.13) 100%)`,
                 }}
                 aria-valuetext={`${numCtx} tokens`}
               />
@@ -300,7 +418,7 @@ export default function SettingsModal({
                       className={cn(
                         'rounded-lg border-[1.5px] px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-all',
                         Number(numCtx) === preset.value
-                          ? 'border-ink bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(207,69,43,0.85)]'
+                          ? 'preset-active'
                           : 'border-ink/20 bg-paper-50 text-ink-600 hover:border-ink hover:bg-paper-100 hover:text-ink',
                       )}
                     >
@@ -343,7 +461,7 @@ export default function SettingsModal({
                       className={cn(
                         'rounded-lg border-[1.5px] px-2.5 py-1.5 font-mono text-[10.5px] font-semibold transition-all',
                         keepAliveTrimmed === preset.value
-                          ? 'border-ink bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(207,69,43,0.85)]'
+                          ? 'preset-active'
                           : 'border-ink/20 bg-paper-50 text-ink-600 hover:border-ink hover:bg-paper-100 hover:text-ink',
                       )}
                     >

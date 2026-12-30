@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, RefreshCw } from 'lucide-react'
 import { api } from './api'
 import { cn } from './lib/format'
+import { normalizeTheme, themeById } from './themes'
 import { MobileNav, NAV_ITEMS, Sidebar } from './components/Sidebar'
 import TopBar from './components/TopBar'
 import ChatView from './components/ChatView'
@@ -21,6 +22,7 @@ export default function App() {
   const [tab, setTab] = useState('chat')
   const [settings, setSettings] = useState(null)
   const [activeModel, setActiveModel] = useState(null)
+  const [uiTheme, setUiTheme] = useState(() => normalizeTheme(document.documentElement.dataset.theme))
 
   const [online, setOnline] = useState(null)
   const [models, setModels] = useState([])
@@ -57,10 +59,18 @@ export default function App() {
   const checkingUpdateRef = useRef(false)
   const startingOllamaRef = useRef(false)
   const onboardingAutoMarkedRef = useRef(false)
+  const themeRequestRef = useRef(0)
 
   useEffect(() => {
     activeModelRef.current = activeModel
   }, [activeModel])
+
+  useEffect(() => {
+    const root = document.documentElement
+    root.dataset.theme = uiTheme
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', themeById(uiTheme).themeColor)
+  }, [uiTheme])
 
   useEffect(() => {
     backendDownRef.current = backendDown
@@ -306,6 +316,7 @@ export default function App() {
         const data = await api.getSettings()
         if (cancelled) return
         setSettings(data)
+        if (data?.ui_theme) setUiTheme(normalizeTheme(data.ui_theme))
         setActiveModel((prev) => prev || data?.default_model || FALLBACK_MODEL)
         backendDownRef.current = false
         setBackendDown(false)
@@ -483,6 +494,29 @@ export default function App() {
     setActiveModel((prev) => prev || updated.default_model)
   }, [])
 
+  const handleThemeChange = useCallback(
+    async (nextTheme) => {
+      const themeId = normalizeTheme(nextTheme)
+      const previous = normalizeTheme(settings?.ui_theme)
+      if (themeId === normalizeTheme(uiTheme)) return
+      const requestId = themeRequestRef.current + 1
+      themeRequestRef.current = requestId
+      setUiTheme(themeId)
+      setSettings((prev) => (prev ? { ...prev, ui_theme: themeId } : prev))
+      try {
+        const updated = await api.updateSettings({ ui_theme: themeId })
+        if (themeRequestRef.current !== requestId) return
+        if (updated) setSettings((prev) => (prev ? { ...prev, ...updated } : updated))
+      } catch (err) {
+        if (themeRequestRef.current !== requestId) return
+        setUiTheme(previous)
+        setSettings((prev) => (prev ? { ...prev, ui_theme: previous } : prev))
+        notify(err?.message || 'Could not save the theme.', 'error')
+      }
+    },
+    [notify, settings?.ui_theme, uiTheme],
+  )
+
   const currentModel = activeModel || settings?.default_model || FALLBACK_MODEL
   const defaultModel = settings?.default_model || FALLBACK_MODEL
   const modelInstalled = online === true ? models.some((model) => model.name === currentModel) : null
@@ -543,7 +577,7 @@ export default function App() {
         {backendDown && (
           <div
             role="alert"
-            className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-xl border-[1.5px] border-rose-700/35 bg-rose-100/80 px-4 py-2.5 text-[12.5px] leading-relaxed text-rose-950 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] sm:mx-4 lg:mx-8"
+            className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-xl border-[1.5px] border-rose-700/35 bg-rose-100/80 px-4 py-2.5 text-[12.5px] leading-relaxed text-rose-950 shadow-xs sm:mx-4 lg:mx-8"
           >
             <span className="flex min-w-0 items-start gap-2">
               <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-700" />
@@ -625,6 +659,8 @@ export default function App() {
         onCheckUpdates={checkUpdates}
         onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onOpenModels={openModelsModal}
+        theme={uiTheme}
+        onThemeChange={handleThemeChange}
       />
 
       <ModelPickerModal

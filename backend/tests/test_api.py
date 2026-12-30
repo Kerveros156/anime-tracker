@@ -44,6 +44,7 @@ def test_health_and_default_settings(client):
         "default_model": "gemma4:12b",
         "num_ctx": 32768,
         "keep_alive": "5m",
+        "ui_theme": "editorial",
     }
 
     assert client.get("/api/stats").json() == {
@@ -58,13 +59,14 @@ def test_health_and_default_settings(client):
 def test_settings_update_and_validation(client):
     response = client.put(
         "/api/settings",
-        json={"default_model": "qwen3.5:9b", "num_ctx": 65536, "keep_alive": "1h"},
+        json={"default_model": "qwen3.5:9b", "num_ctx": 65536, "keep_alive": "1h", "ui_theme": "classic"},
     )
     assert response.status_code == 200, response.text
     assert response.json() == {
         "default_model": "qwen3.5:9b",
         "num_ctx": 65536,
         "keep_alive": "1h",
+        "ui_theme": "classic",
     }
     assert client.get("/api/settings").json()["num_ctx"] == 65536
 
@@ -73,6 +75,11 @@ def test_settings_update_and_validation(client):
     assert partial.status_code == 200
     assert partial.json()["num_ctx"] == 65536
     assert partial.json()["keep_alive"] == "30m"
+    assert partial.json()["ui_theme"] == "classic"
+
+    # Theme updates are validated, normalized and persisted.
+    assert client.put("/api/settings", json={"ui_theme": " Phosphor "}).status_code == 200
+    assert client.get("/api/settings").json()["ui_theme"] == "phosphor"
 
     for bad in (
         {"num_ctx": 70000},
@@ -80,6 +87,8 @@ def test_settings_update_and_validation(client):
         {"keep_alive": "soon"},
         {"keep_alive": ""},
         {"default_model": "   "},
+        {"ui_theme": "Not A Theme!"},
+        {"ui_theme": ""},
         {"unexpected": True},
     ):
         rejected = client.put("/api/settings", json=bad)
@@ -90,6 +99,7 @@ def test_settings_update_and_validation(client):
     assert client.put("/api/settings", json={"num_ctx": 65536}).status_code == 200
     assert client.put("/api/settings", json={"keep_alive": "-1"}).status_code == 200
     assert client.put("/api/settings", json={"keep_alive": "0"}).status_code == 200
+    assert client.put("/api/settings", json={"ui_theme": "editorial"}).status_code == 200
 
 
 def test_export_backup_contains_all_sections(client):

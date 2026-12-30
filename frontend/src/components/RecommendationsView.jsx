@@ -72,7 +72,7 @@ function GenerationProgress({ log, currentStage, elapsedSeconds, onCancel }) {
               className={cn(
                 'flex items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2.5 text-[12px] transition-colors',
                 active
-                  ? 'border-brand-600/50 bg-brand-50 font-medium text-ink shadow-[2px_2px_0_0_rgba(207,69,43,0.25)]'
+                  ? 'border-brand-600/50 bg-brand-50 font-medium text-ink shadow-brand'
                   : done
                     ? 'border-emerald-700/20 bg-emerald-600/[0.06] text-ink-700'
                     : 'border-dashed border-ink/15 bg-transparent text-ink-500',
@@ -142,11 +142,11 @@ function RecommendationCard({ rec, index, adding, onAdd }) {
         />
         <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-night via-night/40 to-transparent" />
         <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
-          <span className={cn('chip px-2 py-1 text-[10px] shadow-[2px_2px_0_0_rgba(23,19,13,0.25)]', mediaClass(rec.media_type))}>
+          <span className={cn('chip px-2 py-1 text-[10px] shadow-chip', mediaClass(rec.media_type))}>
             {mediaLabel(rec.media_type)}
           </span>
           {rec.status && (
-            <span className={cn('chip px-2 py-1 text-[10px] shadow-[2px_2px_0_0_rgba(23,19,13,0.25)]', statusClass(rec.status))}>
+            <span className={cn('chip px-2 py-1 text-[10px] shadow-chip', statusClass(rec.status))}>
               {statusLabel(rec.status)}
             </span>
           )}
@@ -154,7 +154,7 @@ function RecommendationCard({ rec, index, adding, onAdd }) {
         <div className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg border-[1.5px] border-ink bg-paper-50 font-mono text-[11px] font-bold text-ink shadow-seal">
           {index + 1}
         </div>
-        <h3 className="absolute inset-x-4 bottom-3 line-clamp-2 font-display text-[18px] font-extrabold leading-snug tracking-tight text-paper-50 drop-shadow-lg">
+        <h3 className="absolute inset-x-4 bottom-3 line-clamp-2 font-display text-[18px] font-extrabold leading-snug tracking-tight text-[#fcf9f1] drop-shadow-lg">
           {rec.title}
         </h3>
       </div>
@@ -416,7 +416,7 @@ export default function RecommendationsView({
               <h1 className="font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
                 Recommendations
               </h1>
-              <span className="hidden items-center gap-1 rounded-md border-[1.5px] border-ink bg-ink px-2 py-1 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-paper-50 shadow-seal sm:inline-flex">
+              <span className="ink-tile hidden items-center gap-1 rounded-md border-[1.5px] border-ink px-2 py-1 font-mono text-[9.5px] font-semibold uppercase tracking-wider shadow-seal sm:inline-flex">
                 <Compass size={11} className="text-brand-300" /> Grounded by AniList
               </span>
             </div>
@@ -442,7 +442,7 @@ export default function RecommendationsView({
           <div
             className="pointer-events-none absolute inset-y-0 right-0 w-40 opacity-[0.07]"
             style={{
-              backgroundImage: 'radial-gradient(circle at 1px 1px, #17130d 1.5px, transparent 0)',
+              backgroundImage: 'radial-gradient(circle at 1px 1px, rgb(var(--ink) / 0.9) 1.5px, transparent 0)',
               backgroundSize: '10px 10px',
             }}
           />

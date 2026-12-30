@@ -106,7 +106,12 @@ def test_onboarding_complete_saves_choice_and_flag(client, monkeypatch):
     assert response.json()["settings"]["num_ctx"] == 16384
 
     settings = client.get("/api/settings").json()
-    assert settings == {"default_model": "qwen3.5:4b", "num_ctx": 16384, "keep_alive": "5m"}
+    assert settings == {
+        "default_model": "qwen3.5:4b",
+        "num_ctx": 16384,
+        "keep_alive": "5m",
+        "ui_theme": "editorial",
+    }
     catalog = client.get("/api/models/catalog").json()
     assert catalog["onboarding_complete"] is True
 

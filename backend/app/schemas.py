@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from . import config
 
 _KEEP_ALIVE_RE = re.compile(r"^(?:-?\d+(?:\.\d+)?|(?:-?\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+)$")
+_UI_THEME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 
 class SettingsUpdate(BaseModel):
@@ -17,6 +18,17 @@ class SettingsUpdate(BaseModel):
     default_model: str | None = Field(default=None, min_length=1, max_length=200)
     num_ctx: int | None = Field(default=None, ge=config.MIN_NUM_CTX, le=config.MAX_NUM_CTX)
     keep_alive: str | None = Field(default=None, min_length=1, max_length=24)
+    ui_theme: str | None = Field(default=None, min_length=1, max_length=32)
+
+    @field_validator("ui_theme")
+    @classmethod
+    def _validate_ui_theme(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        text = value.strip().lower()
+        if not _UI_THEME_RE.match(text):
+            raise ValueError("ui_theme must be a short lowercase theme id such as editorial or classic")
+        return text
 
     @field_validator("keep_alive")
     @classmethod

@@ -31,7 +31,7 @@ function ModelMeta({ model, loaded, active, isDefault, onSelect, disabled }) {
         className={cn(
           'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px]',
           active
-            ? 'border-brand-700 bg-brand-500 text-paper-50 shadow-seal'
+            ? 'border-brand-700 bg-brand-500 text-brand-fg shadow-seal'
             : 'border-ink/20 bg-paper-100 text-ink-600',
         )}
       >
@@ -65,7 +65,7 @@ function ModelMeta({ model, loaded, active, isDefault, onSelect, disabled }) {
           </span>
         )}
         {active && (
-          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-500 text-paper-50">
+          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-500 text-brand-fg">
             <Check size={12} strokeWidth={3} />
           </span>
         )}
@@ -148,7 +148,7 @@ export default function ModelSelector({
           'flex h-10 w-full items-center gap-2 rounded-xl border-[1.5px] px-2.5 text-left transition-all disabled:cursor-wait sm:w-[236px]',
           open
             ? 'border-ink bg-paper-50 shadow-ink'
-            : 'border-ink/25 bg-paper-50 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] hover:border-ink hover:bg-paper-100',
+            : 'border-ink/25 bg-paper-50 shadow-xs hover:border-ink hover:bg-paper-100',
         )}
       >
         {switching ? (
@@ -157,7 +157,7 @@ export default function ModelSelector({
           <span
             className={cn(
               'h-2 w-2 shrink-0 rounded-full',
-              activeLoaded ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]' : 'bg-ink-300',
+              activeLoaded ? 'bg-emerald-500 shadow-emerald-ring' : 'bg-ink-300',
             )}
           />
         )}
@@ -209,7 +209,7 @@ export default function ModelSelector({
                 </div>
                 <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-700">
                   Anime Tracker can start the local Ollama engine for you. If it doesn&apos;t come online, run{' '}
-                  <code className="rounded bg-ink px-1 py-0.5 font-mono text-[10.5px] text-paper-100">
+                  <code className="ink-code rounded px-1 py-0.5 font-mono text-[10.5px]">
                     ollama serve
                   </code>{' '}
                   or restart the app.

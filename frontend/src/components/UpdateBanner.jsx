@@ -6,17 +6,17 @@ export default function UpdateBanner({ info, onOpen, onDismiss }) {
   return (
     <div
       role="status"
-      className="mx-3 mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border-[1.5px] border-ink bg-ink px-4 py-2.5 text-[12.5px] text-paper-100 shadow-lift sm:mx-4 lg:mx-8"
+      className="update-banner mx-3 mt-3 flex flex-wrap items-center justify-between gap-2.5 rounded-xl border-[1.5px] border-ink px-4 py-2.5 text-[12.5px] shadow-lift sm:mx-4 lg:mx-8"
     >
       <div className="flex min-w-0 items-center gap-3">
         <span className="seal h-8 w-8 -rotate-2">
           <Sparkles size={14} />
         </span>
         <span className="min-w-0">
-          <span className="font-display text-[13.5px] font-bold tracking-tight text-paper-50">
+          <span className="font-display text-[13.5px] font-bold tracking-tight text-night-50">
             Anime Tracker v{version} is available
           </span>
-          <span className="ml-2 hidden text-paper-300/80 sm:inline">
+          <span className="ml-2 hidden text-night-300/80 sm:inline">
             You have v{info.current_version}. Your list, ranks and settings are kept.
           </span>
         </span>
@@ -25,7 +25,7 @@ export default function UpdateBanner({ info, onOpen, onDismiss }) {
         <button
           type="button"
           onClick={onOpen}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-brand-300/40 bg-brand-500 px-3 py-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wide text-paper-50 transition-colors hover:bg-brand-400"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-brand-300/40 bg-brand-500 px-3 py-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wide text-brand-fg transition-colors hover:bg-brand-400"
         >
           <ArrowUpCircle size={13} />
           Update now
@@ -33,7 +33,7 @@ export default function UpdateBanner({ info, onOpen, onDismiss }) {
         <button
           type="button"
           onClick={onOpen}
-          className="rounded-lg border border-paper-200/25 bg-transparent px-2.5 py-1.5 font-mono text-[10.5px] font-medium uppercase tracking-wide text-paper-100 transition-colors hover:bg-paper/10"
+          className="rounded-lg border border-night-200/25 bg-transparent px-2.5 py-1.5 font-mono text-[10.5px] font-medium uppercase tracking-wide text-night-100 transition-colors hover:bg-night-50/10"
         >
           What&apos;s new
         </button>
@@ -42,7 +42,7 @@ export default function UpdateBanner({ info, onOpen, onDismiss }) {
           onClick={onDismiss}
           aria-label="Dismiss update notification"
           title="Dismiss until the next version"
-          className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-lg text-paper-300/70 transition-colors hover:bg-paper/10 hover:text-paper-50"
+          className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-lg text-night-300/70 transition-colors hover:bg-night-50/10 hover:text-night-50"
         >
           <X size={14} />
         </button>

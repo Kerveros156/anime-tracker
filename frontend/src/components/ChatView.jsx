@@ -473,12 +473,12 @@ export default function ChatView({
                       type="button"
                       onClick={() => sendMessage(suggestion.prompt)}
                       disabled={streaming}
-                      className="group relative flex items-center gap-3 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-3.5 py-3 text-left shadow-[3px_3px_0_0_rgba(23,19,13,0.1)] transition-all duration-150 hover:-translate-y-0.5 hover:border-ink hover:shadow-ink disabled:pointer-events-none disabled:opacity-50"
+                      className="group relative flex items-center gap-3 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-3.5 py-3 text-left shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-ink hover:shadow-ink disabled:pointer-events-none disabled:opacity-50"
                     >
                       <span className="font-mono text-[10px] font-semibold text-brand-600">
                         {String(index + 1).padStart(2, '0')}
                       </span>
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-paper-100 text-brand-600 transition-colors group-hover:border-brand-700 group-hover:bg-brand-500 group-hover:text-paper-50">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-paper-100 text-brand-600 transition-colors group-hover:border-brand-700 group-hover:bg-brand-500 group-hover:text-brand-fg">
                         <Icon size={16} />
                       </span>
                       <span className="min-w-0 flex-1">
@@ -502,7 +502,7 @@ export default function ChatView({
               {messages.map((message) =>
                 message.role === 'user' ? (
                   <div key={message.id} className="flex animate-fade-in justify-end">
-                    <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-xl rounded-br-sm border-[1.5px] border-ink bg-ink px-4 py-3 text-[14.5px] leading-relaxed text-paper-50 shadow-[3px_3px_0_0_rgba(23,19,13,0.16)] sm:max-w-[80%]">
+                    <div className="chat-user-bubble max-w-[90%] whitespace-pre-wrap break-words rounded-xl rounded-br-sm border-[1.5px] px-4 py-3 text-[14.5px] leading-relaxed shadow-tiny sm:max-w-[80%]">
                       {message.content}
                     </div>
                   </div>
@@ -598,7 +598,7 @@ export default function ChatView({
                     onClick={stopGeneration}
                     aria-label="Stop generating"
                     title="Stop generating"
-                    className="flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] border-ink bg-ink text-paper-50 shadow-ink transition-all hover:bg-ink-700 active:translate-x-px active:translate-y-px active:shadow-none"
+                    className="chat-stop-btn flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] shadow-ink transition-all active:translate-x-px active:translate-y-px active:shadow-none"
                   >
                     <Square size={13} fill="currentColor" />
                   </button>
@@ -609,7 +609,7 @@ export default function ChatView({
                     disabled={!input.trim()}
                     aria-label="Send message"
                     title="Send message (Enter)"
-                    className="flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] border-ink bg-brand-500 text-paper-50 shadow-ink transition-all hover:-translate-x-px hover:-translate-y-px hover:bg-brand-400 hover:shadow-ink-lg active:translate-x-px active:translate-y-px active:shadow-none disabled:cursor-not-allowed disabled:border-ink/20 disabled:bg-paper-200 disabled:text-ink-400 disabled:shadow-none"
+                    className="chat-send-btn flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] shadow-ink transition-all hover:-translate-x-px hover:-translate-y-px hover:shadow-ink-lg active:translate-x-px active:translate-y-px active:shadow-none disabled:cursor-not-allowed disabled:border-ink/20 disabled:bg-paper-200 disabled:text-ink-400 disabled:shadow-none"
                   >
                     <Send size={16} />
                   </button>

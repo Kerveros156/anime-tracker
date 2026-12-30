@@ -27,6 +27,7 @@ DEFAULT_NUM_CTX = 32768
 MIN_NUM_CTX = 2048
 MAX_NUM_CTX = 65536
 DEFAULT_KEEP_ALIVE = "5m"
+DEFAULT_UI_THEME = "editorial"
 
 ANILIST_USER_AGENT = "AnimeTrackerLocal/1.1 (local-first personal tracker)"
 

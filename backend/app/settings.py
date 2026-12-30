@@ -11,6 +11,8 @@ from .errors import ValidationError
 
 # Go-style duration strings ("5m", "1h30m"), a plain number of seconds, "0" or "-1".
 _KEEP_ALIVE_RE = re.compile(r"^(?:-?\d+(?:\.\d+)?|(?:-?\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|s|m|h))+)$")
+# Short lowercase theme ids such as "editorial", "classic" or "phosphor".
+_UI_THEME_RE = re.compile(r"^[a-z][a-z0-9-]{0,31}$")
 
 
 def validate_num_ctx(value: Any) -> int:
@@ -38,6 +40,13 @@ def validate_model_name(value: Any) -> str:
     text = str(value or "").strip()
     if not text or len(text) > 200 or any(ch in text for ch in "\r\n\t"):
         raise ValidationError("Model name must be a short, non-empty string.")
+    return text
+
+
+def validate_ui_theme(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not _UI_THEME_RE.match(text):
+        raise ValidationError("ui_theme must be a short lowercase theme id.")
     return text
 
 
@@ -69,10 +78,14 @@ def read_settings(conn: sqlite3.Connection) -> dict[str, Any]:
     keep_alive = raw.get("keep_alive", config.DEFAULT_KEEP_ALIVE)
     if not _KEEP_ALIVE_RE.match(str(keep_alive)):
         keep_alive = config.DEFAULT_KEEP_ALIVE
+    ui_theme = str(raw.get("ui_theme") or config.DEFAULT_UI_THEME).strip().lower()
+    if not _UI_THEME_RE.match(ui_theme):
+        ui_theme = config.DEFAULT_UI_THEME
     return {
         "default_model": (raw.get("default_model") or config.DEFAULT_MODEL).strip() or config.DEFAULT_MODEL,
         "num_ctx": num_ctx,
         "keep_alive": str(keep_alive),
+        "ui_theme": ui_theme,
     }
 
 
@@ -84,8 +97,10 @@ def write_settings(conn: sqlite3.Connection, current: dict[str, Any], updates: d
         merged["num_ctx"] = validate_num_ctx(updates["num_ctx"])
     if updates.get("keep_alive") is not None:
         merged["keep_alive"] = validate_keep_alive(updates["keep_alive"])
+    if updates.get("ui_theme") is not None:
+        merged["ui_theme"] = validate_ui_theme(updates["ui_theme"])
 
-    for key in ("default_model", "num_ctx", "keep_alive"):
+    for key in ("default_model", "num_ctx", "keep_alive", "ui_theme"):
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",

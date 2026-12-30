@@ -164,7 +164,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 className="aspect-[2/3] w-full rounded-xl border-2 border-ink shadow-lift"
                 iconSize={28}
               />
-              <div className="absolute -left-2 -top-2 flex h-9 min-w-9 items-center justify-center rounded-lg border-2 border-ink bg-brand-500 px-2 font-display text-sm font-extrabold text-paper-50 shadow-seal">
+              <div className="absolute -left-2 -top-2 flex h-9 min-w-9 items-center justify-center rounded-lg border-2 border-ink bg-brand-500 px-2 font-display text-sm font-extrabold text-brand-fg shadow-seal">
                 #{entry.rank_position ?? '–'}
               </div>
             </div>
@@ -264,7 +264,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                     }
                   }}
                   aria-label={`${units.long} completed`}
-                  className="h-10 w-20 rounded-xl border-[1.5px] border-ink/25 bg-paper-50 text-center text-sm font-bold tabular-nums text-ink transition-colors focus:border-brand-600 focus:bg-white"
+                  className="h-10 w-20 rounded-xl border-[1.5px] border-ink/25 bg-paper-50 text-center text-sm font-bold tabular-nums text-ink transition-colors focus:border-brand-600 focus:bg-[var(--field-focus-bg)]"
                 />
                 <button
                   type="button"
@@ -290,13 +290,13 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 'inline-flex h-10 items-center gap-2 rounded-xl border-[1.5px] px-3.5 text-[12.5px] font-semibold transition-all active:translate-x-px active:translate-y-px',
                 completed
                   ? 'border-emerald-700/35 bg-emerald-600/10 text-emerald-800'
-                  : 'border-ink/25 bg-paper-50 text-ink-800 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] hover:border-emerald-700/50 hover:bg-emerald-50 hover:text-emerald-900 hover:shadow-none',
+                  : 'border-ink/25 bg-paper-50 text-ink-800 shadow-xs hover:border-emerald-700/50 hover:bg-emerald-50 hover:text-emerald-900 hover:shadow-none',
               )}
             >
               <span
                 className={cn(
                   'flex h-4 w-4 items-center justify-center rounded border-[1.5px] transition-colors',
-                  completed ? 'border-emerald-800 bg-emerald-600 text-paper-50' : 'border-ink/35 bg-paper-50',
+                  completed ? 'border-emerald-800 bg-emerald-600 text-emerald-fg' : 'border-ink/35 bg-paper-50',
                 )}
               >
                 {completed && <Check size={11} strokeWidth={3} />}

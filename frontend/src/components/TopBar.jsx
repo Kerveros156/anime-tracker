@@ -46,7 +46,7 @@ export default function TopBar({
     online === false
       ? 'bg-ink-400'
       : loadedModel
-        ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]'
+        ? 'bg-emerald-500 shadow-emerald-ring'
         : 'bg-ink-400'
 
   return (

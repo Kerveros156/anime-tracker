@@ -93,7 +93,7 @@ function RankControl({ entry, maxRank, disabled, onSave }) {
           }
         }}
         aria-label={`New rank for ${entry.title}`}
-        className="h-9 w-14 shrink-0 rounded-lg border-[1.5px] border-brand-600 bg-paper-50 text-center font-display text-[20px] font-extrabold tabular-nums text-ink shadow-[3px_3px_0_0_rgba(207,69,43,0.3)]"
+        className="h-9 w-14 shrink-0 rounded-lg border-[1.5px] border-brand-600 bg-paper-50 text-center font-display text-[20px] font-extrabold tabular-nums text-ink shadow-brand-rank"
       />
     )
   }
@@ -503,7 +503,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
           </div>
         </div>
 
-        <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-[4px_4px_0_0_rgba(23,19,13,0.12)]">
+        <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-soft">
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               {searchPending || searchLoading ? (
@@ -875,7 +875,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     }
                   }}
                   className={cn(
-                    'group relative flex cursor-pointer items-center gap-2 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-2.5 py-2.5 shadow-[3px_3px_0_0_rgba(23,19,13,0.09)] transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
+                    'group relative flex cursor-pointer items-center gap-2 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-2.5 py-2.5 shadow-card transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
                     isDragging
                       ? 'border-brand-600/40 opacity-40'
                       : isDragOver
@@ -902,7 +902,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     src={entry.cover_image}
                     alt={entry.title}
                     mediaType={entry.media_type}
-                    className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-[2px_2px_0_0_rgba(23,19,13,0.22)] sm:h-[78px] sm:w-[54px]"
+                    className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-frame sm:h-[78px] sm:w-[54px]"
                     iconSize={18}
                   />
 

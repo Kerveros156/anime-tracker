@@ -22,7 +22,7 @@ function Brand() {
         <Sparkles size={18} strokeWidth={2.2} />
       </div>
       <div className="min-w-0">
-        <div className="font-display text-[18px] font-bold leading-none tracking-tight text-paper-50">
+        <div className="font-display text-[18px] font-bold leading-none tracking-tight text-night-50">
           Anime Tracker
         </div>
         <div className="mt-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.2em] text-brand-300">
@@ -35,23 +35,16 @@ function Brand() {
 
 export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
   return (
-    <aside className="relative hidden h-full w-[248px] shrink-0 flex-col border-r-2 border-ink bg-night lg:flex">
-      <div
-        className="pointer-events-none absolute inset-0 opacity-70"
-        style={{
-          backgroundImage:
-            'radial-gradient(circle at 1px 1px, rgba(244,239,227,0.08) 1px, transparent 0)',
-          backgroundSize: '16px 16px',
-        }}
-      />
+    <aside className="side-shell relative hidden h-full w-[248px] shrink-0 flex-col border-r-2 border-ink bg-night lg:flex">
+      <div className="side-dots" aria-hidden="true" />
       <div className="relative px-5 pb-5 pt-6">
         <Brand />
       </div>
 
       <div className="relative flex-1 overflow-y-auto px-4">
-        <div className="mb-2.5 flex items-center gap-2 px-1 font-mono text-[9.5px] font-semibold uppercase tracking-[0.22em] text-paper-300/60">
+        <div className="mb-2.5 flex items-center gap-2 px-1 font-mono text-[9.5px] font-semibold uppercase tracking-[0.22em] text-night-300/60">
           <span>Contents</span>
-          <span className="h-px flex-1 bg-paper-300/20" />
+          <span className="h-px flex-1 bg-night-300/20" />
         </div>
         <nav className="space-y-1.5" aria-label="Main navigation">
           {NAV_ITEMS.map((item, index) => {
@@ -66,15 +59,13 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
                 aria-current={active ? 'page' : undefined}
                 className={cn(
                   'group relative flex w-full items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2.5 text-left text-[13.5px] transition-all duration-150',
-                  active
-                    ? 'border-ink bg-paper-50 font-semibold text-ink shadow-[3px_3px_0_0_#cf452b]'
-                    : 'border-transparent text-paper-200/75 hover:border-paper-200/15 hover:bg-paper/[0.06] hover:text-paper-50',
+                  active ? 'side-nav-active' : 'side-nav-idle',
                 )}
               >
                 <span
                   className={cn(
                     'w-4 shrink-0 font-mono text-[9.5px] font-semibold tabular-nums',
-                    active ? 'text-brand-600' : 'text-paper-300/40',
+                    active ? 'text-brand-600' : 'text-night-300/40',
                   )}
                 >
                   {String(index + 1).padStart(2, '0')}
@@ -84,7 +75,7 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
                   strokeWidth={active ? 2.2 : 1.8}
                   className={cn(
                     'shrink-0 transition-colors',
-                    active ? 'text-brand-600' : 'text-paper-300/60 group-hover:text-paper-100',
+                    active ? 'text-brand-600' : 'text-night-300/60 group-hover:text-night-100',
                   )}
                 />
                 <span className="flex-1">{item.label}</span>
@@ -92,7 +83,7 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
                   <span
                     className={cn(
                       'min-w-[22px] rounded-md px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold tabular-nums',
-                      active ? 'bg-ink text-paper-50' : 'bg-paper/10 text-paper-200',
+                      active ? 'side-count-active' : 'side-count-idle',
                     )}
                   >
                     {count}
@@ -105,12 +96,12 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
       </div>
 
       <div className="relative space-y-3 p-4">
-        <div className="rounded-xl border border-dashed border-paper-300/25 bg-paper/[0.035] p-3.5">
-          <div className="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-paper-100">
+        <div className="side-card rounded-xl p-3.5">
+          <div className="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-night-100">
             <ShieldCheck size={14} className="text-emerald-300" />
             100% local &amp; private
           </div>
-          <p className="mt-2 text-[11.5px] leading-relaxed text-paper-300/70">
+          <p className="mt-2 text-[11.5px] leading-relaxed text-night-300/70">
             Your list, notes and chats live in one local SQLite file. No accounts, no API keys.
           </p>
         </div>
@@ -118,9 +109,9 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
         <button
           type="button"
           onClick={onOpenSettings}
-          className="group flex w-full items-center gap-3 rounded-xl border-[1.5px] border-paper-200/25 bg-transparent px-3 py-2.5 text-[13px] font-medium text-paper-100 transition-all hover:border-paper-50 hover:bg-paper-50 hover:text-ink"
+          className="side-settings group flex w-full items-center gap-3 rounded-xl border-[1.5px] px-3 py-2.5 text-[13px] font-medium transition-all"
         >
-          <Settings2 size={17} className="text-paper-300/70 transition-colors group-hover:text-brand-600" />
+          <Settings2 size={17} className="side-settings-icon transition-colors" />
           Settings &amp; Sync
         </button>
       </div>
@@ -131,7 +122,7 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
 export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
   return (
     <nav
-      className="relative z-40 flex shrink-0 items-stretch justify-around border-t-2 border-ink bg-night px-1 pb-[env(safe-area-inset-bottom)] lg:hidden"
+      className="mobile-nav relative z-40 flex shrink-0 items-stretch justify-around border-t-2 border-ink bg-night px-1 pb-[env(safe-area-inset-bottom)] lg:hidden"
       aria-label="Mobile navigation"
     >
       {NAV_ITEMS.map((item) => {
@@ -146,7 +137,7 @@ export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
             aria-current={active ? 'page' : undefined}
             className={cn(
               'relative flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium transition-colors',
-              active ? 'text-brand-300' : 'text-paper-300/65 hover:text-paper-100',
+              active ? 'text-brand-300' : 'text-night-300/65 hover:text-night-100',
             )}
           >
             {active && (
@@ -155,7 +146,7 @@ export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
             <span className="relative">
               <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
               {count > 0 && item.id === 'status' && (
-                <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-md bg-brand-500 px-1 font-mono text-[9px] font-bold text-paper-50">
+                <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-md bg-brand-500 px-1 font-mono text-[9px] font-bold text-brand-fg">
                   {count > 99 ? '99+' : count}
                 </span>
               )}
@@ -167,7 +158,7 @@ export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
       <button
         type="button"
         onClick={onOpenSettings}
-        className="flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium text-paper-300/65 transition-colors hover:text-paper-100"
+        className="flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium text-night-300/65 transition-colors hover:text-night-100"
       >
         <Settings2 size={19} strokeWidth={1.8} />
         <span className="truncate">Settings</span>

@@ -2,7 +2,7 @@ import { AlertTriangle, Download, RefreshCw } from 'lucide-react'
 
 function Command({ children }) {
   return (
-    <code className="inline-flex items-center rounded-md border border-ink bg-ink px-1.5 py-0.5 font-mono text-[11px] text-paper-100">
+    <code className="ink-code inline-flex items-center rounded-md border px-1.5 py-0.5 font-mono text-[11px]">
       {children}
     </code>
   )

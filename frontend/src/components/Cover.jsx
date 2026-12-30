@@ -22,7 +22,7 @@ export default function Cover({ src, alt = '', mediaType = 'ANIME', className = 
           className,
         )}
         style={{
-          backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(23,19,13,0.14) 1px, transparent 0)',
+          backgroundImage: 'radial-gradient(circle at 1px 1px, rgb(var(--ink) / 0.14) 1px, transparent 0)',
           backgroundSize: '8px 8px',
         }}
         aria-label={alt ? `${alt} cover unavailable` : 'Cover unavailable'}

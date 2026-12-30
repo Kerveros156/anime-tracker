@@ -53,7 +53,7 @@ function ModelCard({
     <div
       className={cn(
         'flex flex-col rounded-2xl border-[1.5px] bg-paper-50 p-4 shadow-card transition-colors',
-        recommended ? 'border-brand-600 shadow-[4px_4px_0_0_rgba(207,69,43,0.3)]' : 'border-ink/20',
+        recommended ? 'border-brand-600 shadow-brand-lg' : 'border-ink/20',
         isPulling && 'border-brand-600 bg-brand-50',
       )}
     >
@@ -86,7 +86,7 @@ function ModelCard({
           className={cn(
             'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-[1.5px]',
             recommended
-              ? 'border-ink bg-brand-500 text-paper-50 shadow-seal'
+              ? 'border-ink bg-brand-500 text-brand-fg shadow-seal'
               : 'border-ink/20 bg-paper-100 text-brand-700',
           )}
         >
@@ -433,7 +433,7 @@ export default function ModelPickerModal({
                 <Sparkles size={19} strokeWidth={2.2} />
               </span>
             ) : (
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-[1.5px] border-ink bg-ink text-paper-50 shadow-seal">
+              <span className="ink-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-[1.5px] border-ink shadow-seal">
                 <Cpu size={18} />
               </span>
             )}
