@@ -313,11 +313,15 @@ def _normalize_page(page: dict) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-GROUPABLE_FORMATS = {"TV", "MOVIE"}
+# TV seasons, story-continuation films and main-story TV specials (for example
+# Attack on Titan's finale specials) form one franchise. Side-story OVAs,
+# ONAs and bonus specials are not linked through PREQUEL/SEQUEL, so they stay
+# separate results.
+GROUPABLE_FORMATS = {"TV", "MOVIE", "SPECIAL"}
 
 
 def _is_tv_anime(raw: dict[str, Any]) -> bool:
-    """Whether a media node belongs to a grouped TV/movie franchise."""
+    """Whether a media node belongs to a grouped TV/movie/special franchise."""
 
     return raw.get("type") == "ANIME" and (raw.get("format") or "") in GROUPABLE_FORMATS
 
@@ -458,14 +462,15 @@ def _preferred_version(raw_media: dict[int, dict[str, Any]], member_ids: set[int
     """
 
     def key(mid: int) -> tuple[int, int, int, int, int]:
-        raw = raw_media.get(mid) or {}
-        is_movie = str(raw.get("format") or "").upper() == "MOVIE"
+        raw_media_entry = raw_media.get(mid) or {}
+        fmt = str(raw_media_entry.get("format") or "").upper()
+        format_rank = {"TV": 0, "SPECIAL": 1, "MOVIE": 2}.get(fmt, 3)
         unreleased = (
-            1 if str(raw.get("status") or "").upper() == "NOT_YET_RELEASED" else 0
+            1 if str(raw_media_entry.get("status") or "").upper() == "NOT_YET_RELEASED" else 0
         )
-        episodes = _positive_int(raw.get("episodes")) or 0
+        episodes = _positive_int(raw_media_entry.get("episodes")) or 0
         return (
-            1 if is_movie else 0,
+            format_rank,
             unreleased,
             -episodes,
             _season_year(raw_media, mid),
@@ -670,7 +675,13 @@ def _aggregate_tv_group(
         {
             "anilist_id": media["anilist_id"],
             "title": media["title"],
-            "format": "MOVIE" if (media.get("format") or "").upper() == "MOVIE" else "TV",
+            "format": (
+                "MOVIE"
+                if (media.get("format") or "").upper() == "MOVIE"
+                else "SPECIAL"
+                if (media.get("format") or "").upper() == "SPECIAL"
+                else "TV"
+            ),
             "episodes": media.get("total_units"),
             "latest_aired_unit": media.get("latest_aired_unit"),
             "season_year": media.get("season_year"),
@@ -1018,7 +1029,7 @@ async def search_anilist(
     if len(query_text) > 120:
         raise ValidationError("Search term is too long.")
 
-    cache_key = f"search:v3:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    cache_key = f"search:v4:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
     # Page 1 pulls a wider candidate pool (and franchise relations) so seasons
     # and films of the same show can be collapsed into one result before we
     # trim back to the requested page size.

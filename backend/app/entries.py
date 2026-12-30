@@ -124,7 +124,8 @@ def _clean_seasons(values: Any) -> list[dict[str, Any]]:
         if episodes is not None and episodes > 0 and progress >= episodes:
             completed = True
         title = str(raw.get("title") or "").strip() or f"Season {index + 1}"
-        season_format = "MOVIE" if str(raw.get("format") or "").upper() == "MOVIE" else "TV"
+        raw_format = str(raw.get("format") or "").upper()
+        season_format = raw_format if raw_format in ("MOVIE", "SPECIAL") else "TV"
         result.append(
             {
                 "anilist_id": season_id,

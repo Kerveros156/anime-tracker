@@ -80,10 +80,19 @@ export function isMoviePart(part) {
   return part?.format === 'MOVIE'
 }
 
+export function isSpecialPart(part) {
+  return part?.format === 'SPECIAL'
+}
+
 export function groupCounts(parts) {
   const list = Array.isArray(parts) ? parts : []
   const movies = list.filter((part) => isMoviePart(part)).length
-  return { total: list.length, seasons: list.length - movies, movies }
+  const specials = list.filter((part) => isSpecialPart(part)).length
+  return { total: list.length, seasons: list.length - movies - specials, movies, specials }
+}
+
+function countLabel(count, singular) {
+  return `${count} ${count === 1 ? singular : `${singular}s`}`
 }
 
 export function groupLabel(parts, fallbackCount = 0) {
@@ -91,17 +100,27 @@ export function groupLabel(parts, fallbackCount = 0) {
   const total = counts.total || Number(fallbackCount) || 0
   if (total < 2) return ''
   if (!counts.total) return `${total} seasons`
-  if (counts.movies === 0) return `${counts.total} ${counts.total === 1 ? 'season' : 'seasons'}`
-  if (counts.seasons === 0) return `${counts.total} ${counts.total === 1 ? 'movie' : 'movies'}`
-  return `${counts.seasons} ${counts.seasons === 1 ? 'season' : 'seasons'} · ${counts.movies} ${counts.movies === 1 ? 'movie' : 'movies'}`
+  const segments = []
+  if (counts.seasons) segments.push(countLabel(counts.seasons, 'season'))
+  if (counts.movies) segments.push(countLabel(counts.movies, 'movie'))
+  if (counts.specials) segments.push(countLabel(counts.specials, 'special'))
+  return segments.join(' · ')
 }
 
 export function partKindLabel(part, index, parts) {
   if (isMoviePart(part)) return 'Movie'
   const list = Array.isArray(parts) ? parts : []
+  if (isSpecialPart(part)) {
+    const totalSpecials = list.filter((item) => isSpecialPart(item)).length
+    if (totalSpecials <= 1) return 'Special'
+    const specialNumber = list
+      .slice(0, index + 1)
+      .filter((item) => isSpecialPart(item)).length
+    return `Special ${specialNumber || 1}`
+  }
   const seasonNumber = list
     .slice(0, index + 1)
-    .filter((item) => !isMoviePart(item)).length
+    .filter((item) => !isMoviePart(item) && !isSpecialPart(item)).length
   return `Season ${seasonNumber || index + 1}`
 }
 

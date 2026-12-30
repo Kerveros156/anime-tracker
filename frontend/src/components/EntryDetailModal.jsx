@@ -21,6 +21,8 @@ import {
   computeBehind,
   formatUnixDate,
   groupLabel,
+  isMoviePart,
+  isSpecialPart,
   mediaClass,
   mediaLabel,
   nextAiringInfo,
@@ -32,12 +34,17 @@ import {
 } from '../lib/format'
 import Cover from './Cover'
 
+function normalizeSeasonFormat(value) {
+  const format = String(value || 'TV').toUpperCase()
+  return format === 'MOVIE' || format === 'SPECIAL' ? format : 'TV'
+}
+
 function normalizeSeasonDrafts(seasons) {
   if (!Array.isArray(seasons)) return []
   return seasons.map((season, index) => ({
     anilist_id: season.anilist_id,
     title: season.title || `Season ${index + 1}`,
-    format: String(season.format || 'TV').toUpperCase() === 'MOVIE' ? 'MOVIE' : 'TV',
+    format: normalizeSeasonFormat(season.format),
     episodes:
       season.episodes != null && Number.isFinite(Number(season.episodes))
         ? Number(season.episodes)
@@ -376,7 +383,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-500">
-                    Seasons &amp; movies
+                    Seasons, movies &amp; specials
                   </div>
                 </div>
                 <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
@@ -389,8 +396,10 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                   const unlocked = index === 0 || seasonsDraft[index - 1]?.completed
                   const episodes = season.episodes
                   const kindLabel = partKindLabel(season, index, seasonsDraft)
-                  const isMovie = kindLabel === 'Movie'
-                  const seasonNumber = isMovie ? null : Number(kindLabel.replace(/\D/g, '')) || index + 1
+                  const isMovie = isMoviePart(season)
+                  const isSpecial = isSpecialPart(season)
+                  const seasonNumber =
+                    isMovie || isSpecial ? null : Number(kindLabel.replace(/\D/g, '')) || index + 1
                   const fallbackTitle = kindLabel.toLowerCase()
                   const showTitle =
                     season.title &&
@@ -419,7 +428,15 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                                 : 'border-ink/15 bg-paper-100 text-ink-400',
                           )}
                         >
-                          {season.completed ? <Check size={13} strokeWidth={3} /> : isMovie ? 'M' : seasonNumber}
+                          {season.completed ? (
+                            <Check size={13} strokeWidth={3} />
+                          ) : isMovie ? (
+                            'M'
+                          ) : isSpecial ? (
+                            <span className="text-[9px] leading-none">SP</span>
+                          ) : (
+                            seasonNumber
+                          )}
                         </span>
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-baseline gap-x-1.5">

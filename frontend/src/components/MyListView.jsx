@@ -1036,12 +1036,14 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                       )}
                     </div>
                     {entry.seasons?.length > 1 && (
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season and movie completion">
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Season, movie and special completion">
                         {entry.seasons.map((season, index) => {
                           const unlocked = index === 0 || entry.seasons[index - 1]?.completed
                           const isMovie = season.format === 'MOVIE'
+                          const isSpecial = season.format === 'SPECIAL'
                           const kind = partKindLabel(season, index, entry.seasons)
-                          const seasonNumber = isMovie ? null : Number(kind.replace(/\D/g, '')) || index + 1
+                          const seasonNumber =
+                            isMovie || isSpecial ? null : Number(kind.replace(/\D/g, '')) || index + 1
                           return (
                             <span
                               key={season.anilist_id ?? index}
@@ -1063,6 +1065,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                                 <Check size={9} strokeWidth={3} />
                               ) : isMovie ? (
                                 <Film size={8} strokeWidth={2.5} />
+                              ) : isSpecial ? (
+                                <span className="text-[7.5px] leading-none">SP</span>
                               ) : (
                                 seasonNumber
                               )}

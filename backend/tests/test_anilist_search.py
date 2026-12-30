@@ -604,3 +604,107 @@ def test_adding_continuation_movie_groups_into_its_franchise(client, monkeypatch
 
     duplicate = client.post("/api/entries", json={"anilist_id": 1})
     assert duplicate.status_code == 409
+
+
+def test_special_continuation_joins_franchise_but_side_story_specials_stay_separate(
+    client, monkeypatch
+):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            related=[
+                ("SEQUEL", 2, "ANIME", "SPECIAL"),
+                ("SIDE_STORY", 7, "ANIME", "OVA"),
+                ("SIDE_STORY", 8, "ANIME", "SPECIAL"),
+                ("SUMMARY", 9, "ANIME", "MOVIE"),
+            ],
+        ),
+        2: raw_media(
+            2,
+            "Show Finale Part 1",
+            fmt="SPECIAL",
+            episodes=1,
+            year=2014,
+            related=[("PREQUEL", 1, "ANIME", "TV"), ("SEQUEL", 3, "ANIME", "SPECIAL")],
+        ),
+        3: raw_media(
+            3,
+            "Show Finale Part 2",
+            fmt="SPECIAL",
+            episodes=1,
+            year=2014,
+            related=[("PREQUEL", 2, "ANIME", "SPECIAL")],
+        ),
+        7: raw_media(
+            7, "Show OVA", fmt="OVA", episodes=2, year=2015,
+            related=[("SIDE_STORY", 1, "ANIME", "TV")],
+        ),
+        8: raw_media(
+            8, "Show Bonus Special", fmt="SPECIAL", episodes=1, year=2015,
+            related=[("SIDE_STORY", 1, "ANIME", "TV")],
+        ),
+        9: raw_media(
+            9, "Show Recap Movie", fmt="MOVIE", episodes=1, year=2015,
+            related=[("SUMMARY", 1, "ANIME", "TV")],
+        ),
+    }
+
+    async def fake_graphql(query, variables, **kwargs):
+        if "id_in" in query:
+            ids = variables.get("ids") or []
+            result = raw_page([medias[i] for i in ids if i in medias])
+        else:
+            result = raw_page([medias[1], medias[8], medias[7], medias[9]])
+        if kwargs.get("cache_key"):
+            anilist._cache_set(kwargs["cache_key"], result, anilist.MEDIA_TTL_SECONDS)
+        return result
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+
+    page = asyncio.run(anilist.search_anilist("show", "ANIME", per_page=8))
+    results = page["results"]
+    grouped = next(item for item in results if item["anilist_id"] == 1)
+    assert grouped["season_ids"] == [1, 2, 3]
+    assert grouped["total_units"] == 14
+    assert [part["anilist_id"] for part in grouped["seasons"]] == [1, 2, 3]
+    assert [part["format"] for part in grouped["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
+    # The OVA, the side-story special and the recap film remain separate.
+    assert {item["anilist_id"] for item in results} == {1, 7, 8, 9}
+
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+    response = client.post("/api/entries", json={"anilist_id": 3})
+    assert response.status_code == 201, response.text
+    entry = response.json()
+    assert entry["anilist_id"] == 1
+    assert entry["total_units"] == 14
+    assert [part["format"] for part in entry["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
+
+    entry_id = entry["id"]
+    first_done = client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 1, "progress": 12, "completed": True}]},
+    ).json()
+    assert first_done["progress"] == 12
+    assert [part["completed"] for part in first_done["seasons"]] == [True, False, False]
+
+    locked = client.patch(
+        f"/api/entries/{entry_id}",
+        json={"seasons": [{"anilist_id": 3, "progress": 1, "completed": True}]},
+    ).json()
+    assert locked["progress"] == 12
+    assert [part["completed"] for part in locked["seasons"]] == [True, False, False]
+
+    finished = client.patch(
+        f"/api/entries/{entry_id}",
+        json={
+            "seasons": [
+                {"anilist_id": 2, "progress": 1, "completed": True},
+                {"anilist_id": 3, "progress": 1, "completed": True},
+            ]
+        },
+    ).json()
+    assert finished["progress"] == 14
+    assert finished["user_completed"] is True
+    assert [part["format"] for part in finished["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
