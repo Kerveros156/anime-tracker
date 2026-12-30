@@ -145,6 +145,48 @@ def test_search_expands_missing_prequel_and_groups(client, monkeypatch):
     assert calls[1][1]["ids"] == [1]
 
 
+def test_streaming_and_tv_seasons_group_with_story_movies_but_not_ovas(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1, "Show", fmt="ONA", episodes=25,
+            related=[("SEQUEL", 2, "ANIME", "TV"), ("PREQUEL", 4, "ANIME", "OVA")],
+        ),
+        2: raw_media(
+            2, "Show Season 2", year=2014, episodes=12,
+            related=[("PREQUEL", 1, "ANIME", "ONA"), ("SEQUEL", 3, "ANIME", "MOVIE")],
+        ),
+        3: raw_media(
+            3, "Show Movie", fmt="MOVIE", year=2015, episodes=1,
+            related=[("PREQUEL", 2, "ANIME", "TV")],
+        ),
+        4: raw_media(
+            4, "Show OVA", fmt="OVA", episodes=1, related=[("SEQUEL", 1, "ANIME", "ONA")],
+        ),
+    }
+    transport = _fake_anilist_transport(medias)
+
+    async def fake_graphql(query, variables, **kwargs):
+        if "search" in variables:
+            return raw_page([medias[2], medias[4]])
+        return await transport(query, variables, **kwargs)
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+    page = asyncio.run(anilist.search_anilist("show season 2", "ANIME", per_page=8))
+    assert {item["anilist_id"] for item in page["results"]} == {1, 4}
+    grouped = next(item for item in page["results"] if item["anilist_id"] == 1)
+    assert grouped["season_ids"] == [1, 2, 3]
+    assert grouped["total_units"] == 38
+    assert [part["format"] for part in grouped["seasons"]] == ["TV", "TV", "MOVIE"]
+
+    response = client.post("/api/entries", json={"anilist_id": 2})
+    assert response.status_code == 201
+    assert response.json()["season_ids"] == [1, 2, 3]
+    assert client.post("/api/entries", json={"anilist_id": 1}).status_code == 409
+    standalone = client.post("/api/entries", json={"anilist_id": 4})
+    assert standalone.status_code == 201
+    assert standalone.json()["season_ids"] == [4]
+
+
 def test_search_type_filter_and_cache(client, monkeypatch):
     requests = []
 

@@ -86,6 +86,8 @@ Saved models live in Ollama's own models folder and are shared with other Ollama
   Click a row to edit progress, completion, liked/disliked notes, or remove it.
   Anime use AniList's English title when available. If a category search finds nothing,
   search shows results from all categories.
+  Linked seasons, story-continuation movies, and main-story specials share one entry
+  and progress checklist. OVAs remain separate.
 - **Rank** by dragging rows or clicking the rank number; every add lands at the bottom and
   drops into the strict 1..N order.
 - **Separate Romance** in *Settings → Rankings*. All shows your whole

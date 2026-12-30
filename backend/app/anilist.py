@@ -434,19 +434,18 @@ def _normalize_page(page: dict) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# TV season grouping
+# Franchise grouping
 # ---------------------------------------------------------------------------
 
 
-# TV seasons, story-continuation films and main-story TV specials (for example
-# Attack on Titan's finale specials) form one franchise. Side-story OVAs,
-# ONAs and bonus specials are not linked through PREQUEL/SEQUEL, so they stay
-# separate results.
-GROUPABLE_FORMATS = {"TV", "MOVIE", "SPECIAL"}
+# TV and streaming seasons, continuation films and main-story specials can
+# share a franchise through PREQUEL/SEQUEL links. OVAs stay separate even
+# when AniList links them as prequels or sequels.
+GROUPABLE_FORMATS = {"TV", "ONA", "MOVIE", "SPECIAL"}
 
 
-def _is_tv_anime(raw: dict[str, Any]) -> bool:
-    """Whether a media node belongs to a grouped TV/movie/special franchise."""
+def _is_groupable_anime(raw: dict[str, Any]) -> bool:
+    """Whether a media node can be part of a grouped anime franchise."""
 
     return raw.get("type") == "ANIME" and (raw.get("format") or "") in GROUPABLE_FORMATS
 
@@ -461,7 +460,7 @@ def _franchise_graph(
     film and its expanded TV arc) so the group only counts one of them.
     """
 
-    groupable = {mid for mid, raw in raw_media.items() if _is_tv_anime(raw)}
+    groupable = {mid for mid, raw in raw_media.items() if _is_groupable_anime(raw)}
     neighbours: dict[int, set[int]] = {mid: set() for mid in groupable}
     prequels: dict[int, set[int]] = {mid: set() for mid in groupable}
     alternatives: dict[int, set[int]] = {mid: set() for mid in groupable}
@@ -494,7 +493,7 @@ def _franchise_graph(
 def _missing_tv_neighbours(raw_media: dict[int, dict[str, Any]]) -> list[int]:
     missing: set[int] = set()
     for mid, raw in raw_media.items():
-        if not _is_tv_anime(raw):
+        if not _is_groupable_anime(raw):
             continue
         edges = (raw.get("relations") or {}).get("edges") or []
         for edge in edges:
@@ -503,7 +502,7 @@ def _missing_tv_neighbours(raw_media: dict[int, dict[str, Any]]) -> list[int]:
             if str(edge.get("relationType") or "").upper() not in SEASON_RELATIONS:
                 continue
             node = edge.get("node") or {}
-            if not _is_tv_anime(node):
+            if not _is_groupable_anime(node):
                 continue
             try:
                 nid = int(node.get("id"))
@@ -528,7 +527,7 @@ async def _expand_tv_season_graph(
     ignored so a search never breaks because of this enrichment.
     """
 
-    if not any(_is_tv_anime(raw) for raw in raw_media.values()):
+    if not any(_is_groupable_anime(raw) for raw in raw_media.values()):
         return
     initial_count = len(raw_media)
     # Each round follows one PREQUEL/SEQUEL hop; the cap above bounds the work.
@@ -586,14 +585,14 @@ def _season_year(raw_media: dict[int, dict[str, Any]], mid: int) -> int:
 def _preferred_version(raw_media: dict[int, dict[str, Any]], member_ids: set[int]) -> int:
     """Pick one canonical version among ALTERNATIVE-linked entries.
 
-    TV versions win over films because they usually expand the same story;
+    Season versions win over films because they usually expand the same story;
     longer versions win next, then earlier releases, then the lower id.
     """
 
     def key(mid: int) -> tuple[int, int, int, int, int]:
         raw_media_entry = raw_media.get(mid) or {}
         fmt = str(raw_media_entry.get("format") or "").upper()
-        format_rank = {"TV": 0, "SPECIAL": 1, "MOVIE": 2}.get(fmt, 3)
+        format_rank = {"TV": 0, "ONA": 0, "SPECIAL": 1, "MOVIE": 2}.get(fmt, 3)
         unreleased = (
             1 if str(raw_media_entry.get("status") or "").upper() == "NOT_YET_RELEASED" else 0
         )
@@ -1545,7 +1544,7 @@ async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> d
             base = normalize_media(raw)
         except Exception:
             continue
-        if _is_tv_anime(raw):
+        if _is_groupable_anime(raw):
             component = _franchise_component(
                 raw_media, mid, neighbours, prequels, alternatives
             )
