@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from app import models as model_catalog
-from app import ollama_service, updates
+from app import config, ollama_service, updates
 
 
 @pytest.fixture(autouse=True)
@@ -160,12 +160,12 @@ def test_recommend_tier():
 # ---------------------------------------------------------------------------
 
 
-def _fake_release(tag: str = "v1.2.0"):
+def _fake_release(tag: str):
     return {
         "tag_name": tag,
         "name": f"Anime Tracker {tag}",
         "body": "## What's new\n- Shiny things",
-        "html_url": "https://github.com/Kerveros156/anime-tracker/releases/tag/v1.2.0",
+        "html_url": f"https://github.com/Kerveros156/anime-tracker/releases/tag/{tag}",
         "published_at": "2026-12-30T10:00:00Z",
         "assets": [
             {
@@ -184,13 +184,16 @@ def _fake_release(tag: str = "v1.2.0"):
 
 
 def test_update_check_reports_newer_release_and_dismissal(client, monkeypatch):
+    major, minor, patch = (int(part) for part in config.APP_VERSION.split("."))
+    next_version = f"{major}.{minor}.{patch + 1}"
+
     async def fake_fetch():
-        return _fake_release("v1.2.0"), None, updates.CHECK_TTL
+        return _fake_release(f"v{next_version}"), None, updates.CHECK_TTL
 
     monkeypatch.setattr(updates, "_fetch_latest_release", fake_fetch)
     body = client.get("/api/updates/check?force=true").json()
-    assert body["current_version"] == "1.1.1"
-    assert body["latest_version"] == "1.2.0"
+    assert body["current_version"] == config.APP_VERSION
+    assert body["latest_version"] == next_version
     assert body["update_available"] is True
     assert body["asset_name"] == "AnimeTracker-Setup.exe"
     assert body["asset_sha256"] == "c" * 64
@@ -199,12 +202,12 @@ def test_update_check_reports_newer_release_and_dismissal(client, monkeypatch):
     assert body["dismissed"] is False
     assert body["can_self_update"] is False
 
-    dismissed = client.post("/api/updates/dismiss", json={"version": "1.2.0"})
+    dismissed = client.post("/api/updates/dismiss", json={"version": next_version})
     assert dismissed.status_code == 200
 
     again = client.get("/api/updates/check").json()
     assert again["dismissed"] is True
-    assert again["dismissed_version"] == "1.2.0"
+    assert again["dismissed_version"] == next_version
 
 
 def test_update_check_ignores_same_or_older_release(client, monkeypatch):

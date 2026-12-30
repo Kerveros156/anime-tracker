@@ -11,7 +11,7 @@ import asyncio
 
 import pytest
 
-from app import tools
+from app import config, tools
 
 
 def add_manual(client, title, media_type="ANIME", **extra):
@@ -35,7 +35,7 @@ def titles(client, path="/api/entries"):
 def test_health_and_default_settings(client):
     health = client.get("/api/health").json()
     assert health["status"] == "ok"
-    assert health["version"] == "1.1.1"
+    assert health["version"] == config.APP_VERSION
     assert health["packaged"] is False
     assert "database_path" in health
 
