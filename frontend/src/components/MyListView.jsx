@@ -203,6 +203,7 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
             </span>
           )}
           <span>{meta.join(' · ')}</span>
+          {result.group_incomplete && <span>· Season list incomplete</span>}
           {result.season_year && <span>· {result.season_year}</span>}
         </div>
         {result.genres?.length > 0 && (

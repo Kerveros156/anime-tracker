@@ -19,7 +19,7 @@ from typing import Any
 
 import httpx
 
-from . import config
+from . import config, manga_releases
 from .db import read_session, utc_now_iso
 from .errors import AniListError, ValidationError
 
@@ -63,6 +63,7 @@ fragment MediaFields on Media {
   status
   episodes
   chapters
+  externalLinks { url }
   volumes
   genres
   averageScore
@@ -353,9 +354,8 @@ def normalize_media(raw: dict) -> dict[str, Any]:
         else:
             latest_aired = None
     else:
-        # For manga AniList's chapter count is the number released so far; when
-        # the series is finished it is also the total.
-        total_units = chapters
+        # A publishing manga may have a latest chapter but no final total.
+        total_units = chapters if status in ("FINISHED", "CANCELLED") else None
         latest_aired = chapters if status != "NOT_YET_RELEASED" else 0
 
     cover = raw.get("coverImage") or {}
@@ -490,10 +490,12 @@ def _franchise_graph(
     return neighbours, prequels, alternatives
 
 
-def _missing_tv_neighbours(raw_media: dict[int, dict[str, Any]]) -> list[int]:
+def _missing_tv_neighbours(
+    raw_media: dict[int, dict[str, Any]], members: set[int] | None = None,
+) -> list[int]:
     missing: set[int] = set()
     for mid, raw in raw_media.items():
-        if not _is_groupable_anime(raw):
+        if (members is not None and mid not in members) or not _is_groupable_anime(raw):
             continue
         edges = (raw.get("relations") or {}).get("edges") or []
         for edge in edges:
@@ -518,6 +520,7 @@ async def _expand_tv_season_graph(
     *,
     max_extra: int = 50,
     force_refresh: bool = False,
+    focus_id: int | None = None,
 ) -> None:
     """Fill in linked TV seasons / movies missing from the search page.
 
@@ -530,51 +533,54 @@ async def _expand_tv_season_graph(
     if not any(_is_groupable_anime(raw) for raw in raw_media.values()):
         return
     initial_count = len(raw_media)
+    attempted: set[int] = set()
     # Each round follows one PREQUEL/SEQUEL hop; the cap above bounds the work.
     while True:
-        missing = _missing_tv_neighbours(raw_media)
+        missing = [mid for mid in _missing_tv_neighbours(raw_media) if mid not in attempted]
         if not missing or len(raw_media) - initial_count >= max_extra:
             break
+        if focus_id is not None:
+            component = _franchise_component(raw_media, focus_id)
+            if component:
+                preferred = set(_missing_tv_neighbours(raw_media, set(component[2])))
+                missing = [mid for mid in missing if mid in preferred] or missing
         to_fetch: list[int] = []
+        stale: dict[int, dict[str, Any]] = {}
         for nid in missing:
-            if len(raw_media) - initial_count + len(to_fetch) >= max_extra:
+            if len(raw_media) - initial_count + len(to_fetch) >= max_extra or len(to_fetch) >= 25:
                 break
-            if not force_refresh:
-                cached, fresh = _cache_get(_media_cache_key(nid))
-                cached_media = cached.get("Media") if isinstance(cached, dict) else None
-                if isinstance(cached_media, dict) and fresh and "relations" in cached_media:
+            cached, fresh = _cache_get(_media_cache_key(nid))
+            cached_media = cached.get("Media") if isinstance(cached, dict) else None
+            if isinstance(cached_media, dict) and "relations" in cached_media:
+                if fresh and not force_refresh:
                     raw_media[nid] = cached_media
                     continue
+                stale[nid] = cached_media
             to_fetch.append(nid)
         if not to_fetch:
             continue
-        fetched_any = False
-        for start in range(0, len(to_fetch), 50):
-            batch = to_fetch[start : start + 50]
+        attempted.update(to_fetch)
+        try:
+            raw = await _graphql(
+                SEASON_MEDIA_QUERY,
+                {"ids": to_fetch, "page": 1, "perPage": len(to_fetch)},
+                stale_on_error=True,
+            )
+        except AniListError:
+            raw = {}
+        cache_items: list[tuple[str, Any, int]] = []
+        for item in (raw.get("Page") or {}).get("media") or []:
+            if not isinstance(item, dict):
+                continue
             try:
-                raw = await _graphql(
-                    SEASON_MEDIA_QUERY,
-                    {"ids": batch, "page": 1, "perPage": len(batch)},
-                    stale_on_error=True,
-                )
-            except AniListError:
-                break
-            cache_items: list[tuple[str, Any, int]] = []
-            for item in (raw.get("Page") or {}).get("media") or []:
-                if not isinstance(item, dict) or item.get("id") is None:
-                    continue
-                try:
-                    nid = int(item["id"])
-                except (TypeError, ValueError):
-                    continue
-                raw_media[nid] = item
-                cache_items.append(
-                    (_media_cache_key(nid), {"Media": item}, MEDIA_TTL_SECONDS)
-                )
-                fetched_any = True
-            _cache_set_many(cache_items)
-        if not fetched_any:
-            break
+                nid = int(item["id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            raw_media[nid] = item
+            cache_items.append((_media_cache_key(nid), {"Media": item}, MEDIA_TTL_SECONDS))
+        for nid, item in stale.items():
+            raw_media.setdefault(nid, item)
+        _cache_set_many(cache_items)
 
 
 def _season_year(raw_media: dict[int, dict[str, Any]], mid: int) -> int:
@@ -998,10 +1004,15 @@ def _collapse_tv_seasons(
             continue
         root, ordered, linked = component
         if len(linked) < 2:
+            if _missing_tv_neighbours(raw_media, {mid}):
+                reps[mid] = {**normalize_media(raw_media[mid]), "group_incomplete": True}
+                rep_for_member[mid] = mid
             continue
         rep = _aggregate_tv_group(raw_media, ordered, root, linked)
         if rep is None:
             continue
+        if _missing_tv_neighbours(raw_media, set(linked)):
+            rep["group_incomplete"] = True
         reps[root] = rep
         for member in linked:
             rep_for_member[member] = root
@@ -1271,6 +1282,38 @@ def normalize_media_type(media_type: str | None) -> str | None:
     return value
 
 
+async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) -> None:
+    if media["media_type"] != "MANGA" or (media["status"] == "FINISHED" and media["total_units"]):
+        return
+    publisher = manga_releases.publisher_page(raw)
+    if publisher is None:
+        return
+    provider, url = publisher
+    cache_key = f"manga-chapters:v1:{media['anilist_id']}:{url}"
+    cached, fresh = _cache_get(cache_key)
+    if force_refresh or not fresh:
+        try:
+            response = await _http_client().get(
+                url, timeout=5.0, follow_redirects=False, headers={"Accept": "text/html"},
+            )
+            response.raise_for_status()
+            latest, date_text = manga_releases.parse_chapter_listing(provider, response.text)
+            if latest is not None or date_text is not None:
+                cached = {"latest": latest, "date": date_text}
+                _cache_set(cache_key, cached, MEDIA_TTL_SECONDS)
+        except httpx.HTTPError:
+            pass
+    if not isinstance(cached, dict):
+        return
+    if cached.get("latest") is not None:
+        media["latest_aired_unit"] = cached["latest"]
+    media["next_release"] = {
+        "kind": "chapter", "label": "Next chapter",
+        "date": cached.get("date"), "date_precision": "day" if cached.get("date") else None,
+        "provider": provider, "provider_url": url,
+    }
+
+
 async def search_anilist(
     query: str,
     media_type: str | None = None,
@@ -1356,7 +1399,9 @@ async def search_anilist(
     if search_cache_items:
         _cache_set_many(search_cache_items)
     if page_number == 1:
-        await _expand_tv_season_graph(raw_media)
+        ranked = _rank_search_results(page["results"], raw_media, query_text)
+        focus_id = ranked[0]["anilist_id"] if ranked else None
+        await _expand_tv_season_graph(raw_media, focus_id=focus_id)
         collapsed = _collapse_tv_seasons(page["results"], raw_media)
         if genre_value:
             collapsed = [item for item in collapsed if genre_value in item["genres"]]
@@ -1469,8 +1514,16 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
     # Older cache entries predate the relations field needed to find seasons.
     cached, _fresh = _cache_get(_media_cache_key(media_id))
     cached_raw = cached.get("Media") if isinstance(cached, dict) else None
-    needs_relations = not isinstance(cached_raw, dict) or "relations" not in cached_raw
-    base = await fetch_media_by_id(media_id, force_refresh=force_refresh or needs_relations)
+    needs_metadata = not isinstance(cached_raw, dict) or "relations" not in cached_raw or (
+        cached_raw.get("type") == "MANGA" and "externalLinks" not in cached_raw
+    )
+    base = await fetch_media_by_id(media_id, force_refresh=force_refresh or needs_metadata)
+    if base and base.get("media_type") == "MANGA":
+        cached, _fresh = _cache_get(_media_cache_key(media_id))
+        raw = cached.get("Media") if isinstance(cached, dict) else None
+        if isinstance(raw, dict):
+            await _enrich_manga_release(base, raw, force_refresh=force_refresh)
+        return base
     if (
         not base
         or base.get("media_type") != "ANIME"
@@ -1488,6 +1541,9 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
     if not component:
         return base
     root, ordered, linked = component
+    if _missing_tv_neighbours(raw_media, set(linked)):
+        raise AniListError("AniList hasn't returned every linked season yet. Try adding this title again.",
+                           code="anilist_incomplete_franchise", status_code=503)
     if len(linked) < 2:
         return base
     aggregated = _aggregate_tv_group(raw_media, ordered, root, linked)
@@ -1550,10 +1606,19 @@ async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> d
             )
             if component:
                 root, ordered, linked = component
+                if _missing_tv_neighbours(raw_media, set(linked)):
+                    continue
                 if len(linked) >= 2:
                     aggregated = _aggregate_tv_group(raw_media, ordered, root, linked)
                     if aggregated is not None:
                         found[mid] = aggregated
                         continue
         found[mid] = base
+    chapter_slots = asyncio.Semaphore(3)
+
+    async def enrich(mid: int, media: dict) -> None:
+        async with chapter_slots:
+            await _enrich_manga_release(media, raw_media[mid], force_refresh=force_refresh)
+
+    await asyncio.gather(*(enrich(mid, media) for mid, media in found.items() if media["media_type"] == "MANGA"))
     return found

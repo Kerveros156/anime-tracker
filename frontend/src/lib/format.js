@@ -79,7 +79,7 @@ export function progressLabel(entry) {
   const units = UNIT_LABELS[entry.media_type] || UNIT_LABELS.ANIME
   const progress = Number(entry.progress || 0)
   if (entry.total_units != null) return `${units.short} ${progress} / ${entry.total_units}`
-  if (entry.latest_aired_unit != null) return `${units.short} ${progress} / ${entry.latest_aired_unit} aired`
+  if (entry.latest_aired_unit != null) return `${units.short} ${progress} / ${entry.latest_aired_unit} ${entry.media_type === 'MANGA' ? 'released' : 'aired'}`
   return `${units.short} ${progress}`
 }
 
@@ -366,8 +366,16 @@ function describePremiereRelease(release, nowMs) {
 }
 
 export function nextReleaseInfo(entry, nowMs = Date.now()) {
-  if (!entry || entry.media_type !== 'ANIME') return null
+  if (!entry) return null
   const release = entry.next_release
+  if (entry.media_type === 'MANGA') {
+    if (release?.kind !== 'chapter' || entry.status === 'FINISHED') return null
+    const today = new Date(nowMs)
+    const date = parseReleaseDate(release.date, release.date_precision)
+    const past = date && new Date(date.year, date.month - 1, date.day).getTime() <
+      new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
+    return describePremiereRelease(past ? { ...release, date: null } : release, nowMs)
+  }
   if (release && typeof release === 'object') {
     if (release.kind === 'premiere') return describePremiereRelease(release, nowMs)
     return describeEpisodeRelease(release, nowMs)

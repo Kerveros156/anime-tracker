@@ -55,7 +55,7 @@ const SUGGESTIONS = [
     icon: Pencil,
     title: 'Update my progress',
     desc: 'Just say what you finished',
-    prompt: 'I watched 2 more episodes of Frieren. Update my progress.',
+    draft: 'I finished ',
   },
 ]
 
@@ -471,7 +471,14 @@ export default function ChatView({
                     <button
                       key={suggestion.title}
                       type="button"
-                      onClick={() => sendMessage(suggestion.prompt)}
+                      onClick={() => {
+                        if (!suggestion.draft) {
+                          sendMessage(suggestion.prompt)
+                          return
+                        }
+                        setInput((current) => current || suggestion.draft)
+                        textareaRef.current?.focus()
+                      }}
                       disabled={streaming}
                       className="group relative flex items-center gap-3 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-3.5 py-3 text-left shadow-card transition-all duration-150 hover:-translate-y-0.5 hover:border-ink hover:shadow-ink disabled:pointer-events-none disabled:opacity-50"
                     >

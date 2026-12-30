@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from . import anilist
@@ -228,7 +228,7 @@ def get_my_rankings(media_type: str | None = None, limit: int = 50) -> dict[str,
 
 
 def get_upcoming_releases(days: int = 30) -> dict[str, Any]:
-    """Upcoming airing episodes for active entries within the next N days."""
+    """Known episodes, premieres, and chapters for saved titles."""
 
     parsed_days = _int_or_none(days)
     if parsed_days is None:
@@ -237,36 +237,61 @@ def get_upcoming_releases(days: int = 30) -> dict[str, Any]:
     now = int(time.time())
     cutoff = now + parsed_days * 86400
 
-    active = entries_service.list_active_entries()
-    releases: list[dict[str, Any]] = []
-    for entry in active:
-        airing_at = entry.get("next_airing_at")
-        if airing_at is None:
+    today = datetime.fromtimestamp(now).date()
+    last_day = today + timedelta(days=parsed_days)
+    entries = entries_service.list_entries()
+    scheduled: list[tuple[float, dict[str, Any]]] = []
+    undated = []
+    for entry in entries:
+        release = entry.get("next_release") or {}
+        kind = release.get("kind") or "episode"
+        airing_at = _int_or_none(release.get("at"))
+        if airing_at is None and kind == "episode":
+            airing_at = _int_or_none(entry.get("next_airing_at"))
+        raw_date = release.get("date")
+        release_date = None
+        if release.get("date_precision") == "day" and isinstance(raw_date, str):
+            try:
+                release_date = date.fromisoformat(raw_date)
+            except ValueError:
+                pass
+        if airing_at is not None:
+            if not now <= airing_at <= cutoff:
+                continue
+        elif release_date is None:
+            if release or entry["status"] in ("RELEASING", "NOT_YET_RELEASED"):
+                undated.append({
+                    "title": entry["title"], "media_type": entry["media_type"],
+                    "label": release.get("label"), "announced_date": raw_date,
+                })
             continue
-        try:
-            airing_int = int(airing_at)
-        except (TypeError, ValueError):
+        elif not today <= release_date <= last_day:
             continue
-        if now <= airing_int <= cutoff:
-            releases.append(
-                {
-                    "title": entry["title"],
-                    "media_type": entry["media_type"],
-                    "episode": entry.get("next_airing_episode"),
-                    "airing_at": airing_int,
-                    "airing_at_readable": _fmt_unix(airing_int),
-                    "hours_until": round((airing_int - now) / 3600, 1),
-                    "progress": entry["progress"],
-                    "total_units": entry["total_units"],
-                }
-            )
-    releases.sort(key=lambda item: item["airing_at"])
+        sort_at = airing_at if airing_at is not None else datetime.combine(release_date, datetime.min.time()).timestamp()
+        scheduled.append(
+            (sort_at, {
+                "title": entry["title"],
+                "media_type": entry["media_type"],
+                "kind": kind,
+                "label": release.get("label"),
+                "part_title": release.get("title"),
+                "episode": (release.get("episode") or entry.get("next_airing_episode")) if kind == "episode" else None,
+                "airing_at": airing_at,
+                "airing_at_readable": _fmt_unix(airing_at) if airing_at is not None else raw_date,
+                "date_precision": "time" if airing_at is not None else "day",
+                "hours_until": round((airing_at - now) / 3600, 1) if airing_at is not None else None,
+                "progress": entry["progress"],
+                "total_units": entry["total_units"],
+            })
+        )
+    releases = [item for _, item in sorted(scheduled, key=lambda event: event[0])]
     return {
         "days_ahead": parsed_days,
         "now_readable": _fmt_unix(now),
         "count": len(releases),
         "releases": releases,
-        "note": "Only scheduled episodes for entries in the user's active list are included. Use search_anilist for titles outside the list.",
+        "undated": undated,
+        "note": "Scheduled releases are for saved titles. A day without a time is a calendar date. Undated titles may have an upcoming release, but their next date is unconfirmed.",
     }
 
 
@@ -515,7 +540,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     ),
     _fn_schema(
         "get_upcoming_releases",
-        "Get upcoming airing episodes for the user's active entries whose next_airing_at falls within the next N days, with readable UTC dates. Always call this before stating upcoming release dates.",
+        "Get dated season and movie premieres, episodes, and chapters for the user's saved titles within the next N days. Undated titles are listed separately. Always call this before stating upcoming release dates.",
         {
             "days": {
                 "type": "integer",

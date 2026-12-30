@@ -16,6 +16,8 @@ Check for app updates under **Settings → Updates**. Your saved data stays in p
 - **Status** shows titles you’re watching or reading and lets you update progress. Linked seasons, story-continuation movies, and main-story specials share one checklist. OVAs stay separate.
 - **Home** lets you ask about your list or update it through local AI chat. **Recommendations** suggests titles from AniList based on your rankings and notes.
 
+For ongoing manga, Tracker checks linked English WEBTOON and Japanese GANMA! listings for released chapters. You can enter a chapter count or confirmed next date in a title’s details. **Settings → Refresh AniList Data** updates metadata for saved titles.
+
 ### Romance rankings
 
 Turn on **Treat romance as a separate category** in **Settings → Rankings** for **General** and **Romance** rankings. Romance includes both anime and manga. Set a title’s **Romance placement** in its details to override its genre.

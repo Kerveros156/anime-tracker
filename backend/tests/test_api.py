@@ -8,10 +8,12 @@ an unreachable local port.
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import date, timedelta
 
 import pytest
 
-from app import config, tools
+from app import config, entries, tools
 
 
 def add_manual(client, title, media_type="ANIME", **extra):
@@ -322,6 +324,31 @@ def test_local_tool_functions(client):
     with pytest.raises(Exception) as excinfo:
         asyncio.run(tools.execute_tool("not_a_real_tool", {}))
     assert "Unknown tool" in str(excinfo.value)
+
+
+def test_due_premiere_and_chapter_appear_in_release_answers(client):
+    anime = add_manual(client, "Season premiere", status="RELEASING")
+    manga = add_manual(client, "Manga release", media_type="MANGA", status="RELEASING")
+    target = (date.today() + timedelta(days=11)).isoformat()
+    entries.update_entry(anime["id"], {"next_release": {
+        "kind": "premiere", "label": "Season 3", "date": target, "date_precision": "day",
+    }})
+    response = client.patch(f"/api/entries/{manga['id']}", json={
+        "latest_aired_unit": 18, "next_chapter_date": target,
+    })
+    assert response.status_code == 200
+    assert response.json()["next_release"]["date"] == target
+    result = tools.get_upcoming_releases(30)
+    assert [item["kind"] for item in result["releases"]] == ["premiere", "chapter"]
+    assert result["releases"][0]["airing_at"] is None
+    assert tools.get_upcoming_releases(7)["count"] == 0
+
+    answer = client.post("/api/chat/stream", json={"message": "Are there any anime releasing in the next 30 days?"})
+    events = [json.loads(line) for line in answer.text.splitlines()]
+    assert events[-1]["type"] == "done"
+    content = events[-1]["message"]["content"]
+    assert "Season premiere" in content and "Season 3" in content and target in content
+    assert "Manga release" not in content
 
 
 def test_tool_result_summaries():

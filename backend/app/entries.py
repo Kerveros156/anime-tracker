@@ -28,6 +28,7 @@ _UPDATABLE_FIELDS = {
     "next_airing_at",
     "next_airing_episode",
     "next_release",
+    "next_chapter_date",
     "progress",
     "user_completed",
     "liked_notes",
@@ -127,6 +128,12 @@ def row_to_entry(
         data["next_release"] = raw_release
     else:
         data["next_release"] = None
+    if data["media_type"] == "MANGA" and data.get("next_chapter_date"):
+        data["next_release"] = {
+            **(data["next_release"] or {}),
+            "kind": "chapter", "label": "Next chapter",
+            "date": data["next_chapter_date"], "date_precision": "day",
+        }
     return data
 
 
@@ -930,6 +937,12 @@ def _apply_update(
             release if isinstance(release, dict) else None, ensure_ascii=False
         )
 
+    if "next_chapter_date" in fields:
+        if existing["media_type"] != "MANGA":
+            raise ValidationError("A chapter release date can only be set for manga.")
+        chapter_date = fields["next_chapter_date"]
+        updates["next_chapter_date"] = chapter_date.isoformat() if chapter_date else None
+
     if "liked_notes" in fields:
         updates["liked_notes"] = _normalize_notes(fields["liked_notes"])
 
@@ -1103,12 +1116,11 @@ def _write_refreshed_media(
         old_by_id = {season["anilist_id"]: season for season in old_seasons}
         overlap = any(season["anilist_id"] in old_by_id for season in base)
         if overlap:
-            previous_completed = True
             carried: list[dict[str, Any]] = []
             for season in base:
                 old = old_by_id.get(season["anilist_id"])
                 episodes = season.get("episodes")
-                if old is not None and previous_completed:
+                if old is not None:
                     season_progress = max(0, _maybe_int(old.get("progress")) or 0)
                     if isinstance(episodes, int) and episodes > 0:
                         season_progress = min(season_progress, episodes)
@@ -1118,7 +1130,6 @@ def _write_refreshed_media(
                     season["progress"] = season_progress
                     season["completed"] = done
                 carried.append(season)
-                previous_completed = bool(season["completed"])
             seasons_payload = carried
         else:
             # A legacy single-season row marked complete only means that first
@@ -1148,6 +1159,12 @@ def _write_refreshed_media(
     category_rank = existing.get("category_rank")
     if romance_mode and new_category != existing.get("category"):
         category_rank = None
+    latest_aired_unit = media.get("latest_aired_unit")
+    release_json = json.dumps(media.get("next_release"), ensure_ascii=False)
+    if existing.get("media_type") == "MANGA" and media.get("status") != "FINISHED":
+        latest_aired_unit = max(latest_aired_unit or 0, existing.get("latest_aired_unit") or 0) or None
+        if media.get("next_release") is None:
+            release_json = row["next_release"]
     conn.execute(
         """
         UPDATE media_entries SET
@@ -1162,10 +1179,10 @@ def _write_refreshed_media(
             media.get("cover_image") or "",
             media.get("status") or "FINISHED",
             media.get("total_units"),
-            media.get("latest_aired_unit"),
+            latest_aired_unit,
             media.get("next_airing_at"),
             media.get("next_airing_episode"),
-            json.dumps(media.get("next_release"), ensure_ascii=False),
+            release_json,
             json.dumps(leaked_genres, ensure_ascii=False),
             json.dumps(season_ids),
             json.dumps(seasons_payload, ensure_ascii=False),
@@ -1183,6 +1200,7 @@ def _write_refreshed_media(
 # Entries that failed a best-effort legacy refresh in this process; avoids
 # stalling every list request while AniList is unreachable.
 _legacy_refresh_failed: set[tuple[str, int]] = set()
+_manga_metadata_checked: set[tuple[str, int]] = set()
 
 
 def _refresh_fail_key(entry_id: int) -> tuple[str, int]:
@@ -1214,11 +1232,20 @@ async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[d
             not entry.get("season_ids")
             or (len(entry.get("season_ids") or []) > 1 and not entry.get("seasons"))
             or entry["id"] in missing_release_ids
+            or (
+                entry["media_type"] == "MANGA"
+                and entry["status"] in ("RELEASING", "HIATUS")
+                and entry.get("latest_aired_unit") is None
+                and _refresh_fail_key(entry["id"]) not in _manga_metadata_checked
+            )
         )
         and _refresh_fail_key(entry["id"]) not in _legacy_refresh_failed
     ]
     if not pending:
         return items
+    _manga_metadata_checked.update(
+        _refresh_fail_key(entry["id"]) for entry in pending if entry["media_type"] == "MANGA"
+    )
 
     ids = [int(entry["anilist_id"]) for entry in pending]
     try:

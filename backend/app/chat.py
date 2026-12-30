@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, AsyncIterator
 
 import httpx
@@ -17,10 +18,38 @@ logger = logging.getLogger("anime_tracker.chat")
 
 MAX_TOOL_STEPS = 8
 HISTORY_MESSAGE_LIMIT = 16
+_RELEASE_QUESTION = re.compile(
+    r"(?:(?:are there )?(?:any )?(?:(?P<media>anime|manga) )?|what(?:'s| is) )"
+    r"(?:airing|releasing|coming out) (?:in|over|within) (?:the )?next (?P<days>\d{1,3}) days"
+    r"(?: (?:from|on|in) my list)?[?.!]*",
+    re.IGNORECASE,
+)
 
 
 def _ndjson(event: dict[str, Any]) -> str:
     return json.dumps(event, ensure_ascii=False, default=str) + "\n"
+
+
+def _saved_release_reply(question: re.Match[str]) -> str:
+    scope = question["media"]
+    media_type = scope.upper() if scope else None
+    result = tools.get_upcoming_releases(int(question["days"]))
+    releases = [item for item in result["releases"] if media_type in (None, item["media_type"])]
+    days = result["days_ahead"]
+    category = f" {scope.lower()}" if scope else ""
+    if not releases:
+        content = f"I found no confirmed{category} releases on your list in the next {days} days."
+        if any(media_type in (None, item["media_type"]) for item in result["undated"]):
+            content += " Some titles on your list have no confirmed release date."
+        return content
+    lines = [f"From your list, in the next {days} days:", ""]
+    for item in releases:
+        label = item["label"]
+        if item["kind"] == "episode" and item["episode"] is not None:
+            label = f"{label}, episode {item['episode']}" if label else f"Episode {item['episode']}"
+        detail = f" ({label})" if label else ""
+        lines.append(f"- **{item['title']}**{detail} — {item['airing_at_readable']}")
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------------------
@@ -172,6 +201,13 @@ async def chat_stream(user_message: str, requested_model: str | None = None) -> 
             "settings": {"num_ctx": settings["num_ctx"], "keep_alive": settings["keep_alive"]},
         }
     )
+
+    release_question = _RELEASE_QUESTION.fullmatch(message_text)
+    if release_question:
+        content = _saved_release_reply(release_question)
+        yield _ndjson({"type": "delta", "content": content})
+        yield _ndjson({"type": "done", "message": save_assistant_message(content, [], model)})
+        return
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": prompts.build_system_prompt()},

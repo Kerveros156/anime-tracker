@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 
@@ -350,6 +351,67 @@ def test_fetch_media_for_entry_aggregates_full_tv_chain(client, monkeypatch):
     listed = client.get("/api/entries").json()
     assert listed[0]["total_units"] == 87
     assert len(listed[0]["seasons"]) == 6
+
+
+def test_incomplete_franchise_cannot_be_saved_and_refresh_repairs_old_rows(client, monkeypatch):
+    medias = _season_chain(6)
+    available = {mid: medias[mid] for mid in (1, 2, 3)}
+
+    async def transport(query, variables, **kwargs):
+        if "search" in variables:
+            return raw_page([medias[1]])
+        return await _fake_anilist_transport(available)(query, variables, **kwargs)
+
+    monkeypatch.setattr(anilist, "_graphql", transport)
+    partial = asyncio.run(anilist.search_anilist("Show", "ANIME"))["results"][0]
+    assert partial["season_count"] == 3 and partial["group_incomplete"]
+    assert client.post("/api/entries", json={"anilist_id": 1}).status_code == 503
+
+    old, _ = entries.add_entry_from_anilist(partial, progress=29, liked_notes="Keep this")
+    available.update(medias)
+    assert client.post("/api/sync/anilist").json()["updated"] == 1
+    repaired = entries.get_entry(old["id"])
+    assert len(repaired["seasons"]) == 6
+    assert repaired["season_ids"] == list(medias)
+    assert (repaired["progress"], repaired["liked_notes"], repaired["rank_position"]) == (29, "Keep this", 1)
+
+
+def test_ongoing_manga_enriches_chapters_and_preserves_a_manual_next_date(client, monkeypatch):
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    published = raw_media(24, "Manga", media_type="MANGA", fmt="MANGA", status="RELEASING")
+    published["chapters"] = None
+    published["externalLinks"] = [
+        {"url": "https://www.webtoons.com/en/romance/manga/list?title_no=42"}
+    ]
+    japanese = raw_media(25, "Japanese Manga", media_type="MANGA", fmt="MANGA", status="RELEASING")
+    japanese["chapters"] = None
+    japanese["externalLinks"] = [{"url": "https://ganma.jp/japanese-manga"}]
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport({24: published, 25: japanese}))
+
+    class PublisherClient:
+        async def get(self, url, **kwargs):
+            if url.startswith("https://ganma.jp/"):
+                page = "全<!-- -->120<!-- -->話をアプリで見る"
+            else:
+                page = (
+                    '<li data-episode-no="92"><span class="date">'
+                    + tomorrow.strftime("%b %d, %Y")
+                    + '</span></li><li data-episode-no="91"></li>'
+                )
+            return httpx.Response(200, text=page, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(anilist, "_http_client", PublisherClient)
+    first = client.post("/api/entries", json={"anilist_id": 24}).json()
+    assert first["latest_aired_unit"] == 91 and first["total_units"] is None
+    assert first["next_release"]["date"] == tomorrow.date().isoformat()
+    assert first["next_release"]["provider"] == "WEBTOON (English)"
+    second = client.post("/api/entries", json={"anilist_id": 25}).json()
+    assert second["latest_aired_unit"] == 120 and second["next_release"]["date"] is None
+
+    override = (tomorrow + timedelta(days=7)).date().isoformat()
+    client.patch(f"/api/entries/{first['id']}", json={"next_chapter_date": override}).raise_for_status()
+    assert client.post("/api/sync/anilist").json()["updated"] == 2
+    assert entries.get_entry(first["id"])["next_release"]["date"] == override
 
 
 def test_legacy_entry_auto_enriches_on_first_list(client, monkeypatch):

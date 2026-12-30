@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS media_entries (
     category_rank INTEGER,
     media_rank INTEGER,
     romance_override TEXT,
+    next_chapter_date TEXT,
     liked_notes TEXT,
     disliked_notes TEXT,
     genres TEXT NOT NULL DEFAULT '[]',
@@ -157,6 +158,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE media_entries ADD COLUMN media_rank INTEGER")
         if "romance_override" not in columns:
             conn.execute("ALTER TABLE media_entries ADD COLUMN romance_override TEXT")
+        if "next_chapter_date" not in columns:
+            conn.execute("ALTER TABLE media_entries ADD COLUMN next_chapter_date TEXT")
         # Index is created after the migration above so pre-category databases
         # do not fail on a missing column during SCHEMA execution.
         conn.execute(

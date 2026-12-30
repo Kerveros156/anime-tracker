@@ -83,6 +83,8 @@ export default function EntryDetailModal({
   const [liked, setLiked] = useState(entry.liked_notes || '')
   const [disliked, setDisliked] = useState(entry.disliked_notes || '')
   const [romanceOverride, setRomanceOverride] = useState(entry.romance_override ?? '')
+  const [chapterDraft, setChapterDraft] = useState(String(entry.latest_aired_unit ?? ''))
+  const [chapterDate, setChapterDate] = useState(entry.next_chapter_date ?? '')
   const [saving, setSaving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [error, setError] = useState(null)
@@ -98,6 +100,8 @@ export default function EntryDetailModal({
     setLiked(entry.liked_notes || '')
     setDisliked(entry.disliked_notes || '')
     setRomanceOverride(entry.romance_override ?? '')
+    setChapterDraft(String(entry.latest_aired_unit ?? ''))
+    setChapterDate(entry.next_chapter_date ?? '')
     setError(null)
   }, [
     entry.id,
@@ -106,6 +110,8 @@ export default function EntryDetailModal({
     entry.liked_notes,
     entry.disliked_notes,
     entry.romance_override,
+    entry.latest_aired_unit,
+    entry.next_chapter_date,
     entry.seasons,
   ])
 
@@ -138,6 +144,9 @@ export default function EntryDetailModal({
     (liked.trim() || '') !== (entry.liked_notes || '').trim() ||
     (disliked.trim() || '') !== (entry.disliked_notes || '').trim()
   const placementChanged = Boolean(rankScope) && romanceOverride !== (entry.romance_override ?? '')
+  const isManga = entry.media_type === 'MANGA'
+  const chapterCountChanged = isManga && chapterDraft !== String(entry.latest_aired_unit ?? '')
+  const chapterDateChanged = isManga && chapterDate !== (entry.next_chapter_date ?? '')
   const seasonsChanged =
     hasSeasons && seasonSnapshot(seasonsDraft) !== seasonSnapshot(baselineSeasons)
   const draftSeasonProgress = seasonsDraft.reduce((sum, season) => sum + Number(season.progress || 0), 0)
@@ -153,7 +162,7 @@ export default function EntryDetailModal({
     ? completed !== Boolean(entry.user_completed) || seasonsChanged || notesChanged || placementChanged
     : clampInt(progressDraft, 0, max) !== Number(entry.progress || 0) ||
       completed !== Boolean(entry.user_completed) ||
-      notesChanged || placementChanged
+      notesChanged || placementChanged || chapterCountChanged || chapterDateChanged
 
   const stepProgress = (delta) => {
     const next = clampInt(String(clampInt(progressDraft, 0, max) + delta), 0, max)
@@ -231,18 +240,20 @@ export default function EntryDetailModal({
     setError(null)
     const progress = clampInt(progressDraft, 0, max)
     const payload = {
-      user_completed: completed,
       liked_notes: liked.trim() ? liked : null,
       disliked_notes: disliked.trim() ? disliked : null,
     }
+    if (completed !== Boolean(entry.user_completed)) payload.user_completed = completed
     if (placementChanged) payload.romance_override = romanceOverride || null
-    if (hasSeasons) {
+    if (chapterCountChanged) payload.latest_aired_unit = chapterDraft === '' ? null : Number(chapterDraft)
+    if (chapterDateChanged) payload.next_chapter_date = chapterDate || null
+    if (seasonsChanged) {
       payload.seasons = seasonsDraft.map((season) => ({
         anilist_id: season.anilist_id,
         progress: season.progress,
         completed: season.completed,
       }))
-    } else {
+    } else if (!hasSeasons) {
       payload.progress = progress
     }
     try {
@@ -662,9 +673,15 @@ export default function EntryDetailModal({
                   >
                     <Plus size={15} />
                   </button>
-                  <span className="ml-1 text-[12.5px] text-ink-600">
-                    of {entry.total_units != null ? `${entry.total_units} ${units.long}` : 'unknown total'}
-                  </span>
+                  {(entry.total_units != null || entry.latest_aired_unit != null || !isManga) && (
+                    <span className="ml-1 text-[12.5px] text-ink-600">
+                      {entry.total_units != null
+                        ? `of ${entry.total_units} ${units.long}`
+                        : entry.latest_aired_unit != null
+                          ? `of ${entry.latest_aired_unit} released`
+                          : 'of unknown total'}
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -690,6 +707,33 @@ export default function EntryDetailModal({
                 </span>
                 Mark as completed
               </button>
+            </div>
+          )}
+
+          {isManga && (
+            <div className="mt-6 grid max-w-lg gap-3 sm:grid-cols-2">
+              <label>
+                <span className="mb-1.5 block text-[13px] font-semibold text-ink">Latest released chapter</span>
+                <input
+                  type="number" min={0} step={1} className="field text-[13px]"
+                  placeholder="Chapter number unavailable" value={chapterDraft}
+                  onChange={(event) => setChapterDraft(event.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+                />
+              </label>
+              <label>
+                <span className="mb-1.5 block text-[13px] font-semibold text-ink">Set next chapter date</span>
+                <input type="date" className="field text-[13px]" value={chapterDate} onChange={(event) => setChapterDate(event.target.value)} />
+              </label>
+              <p className="text-[11.5px] text-ink-500 sm:col-span-2">
+                {entry.next_release?.provider_url && (
+                  <a className="font-semibold text-brand-700 hover:underline" href={entry.next_release.provider_url} target="_blank" rel="noreferrer">
+                    {entry.next_release.provider}
+                  </a>
+                )}
+                {!nextRelease?.relativeText && !entry.next_release?.date && entry.status !== 'FINISHED' && (
+                  <span className={entry.next_release?.provider_url ? 'ml-2' : undefined}>Next chapter date unannounced</span>
+                )}
+              </p>
             </div>
           )}
 
