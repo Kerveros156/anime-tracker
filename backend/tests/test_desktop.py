@@ -182,7 +182,7 @@ def test_update_check_reports_newer_release_and_dismissal(client, monkeypatch):
 
     monkeypatch.setattr(updates, "_fetch_latest_release", fake_fetch)
     body = client.get("/api/updates/check?force=true").json()
-    assert body["current_version"] == "1.1.0"
+    assert body["current_version"] == "1.1.1"
     assert body["latest_version"] == "1.2.0"
     assert body["update_available"] is True
     assert body["asset_name"] == "AnimeTracker-Setup.exe"
