@@ -248,7 +248,7 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-end justify-center overflow-y-auto bg-ink-950/65 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      className="fixed inset-0 z-[75] flex items-end justify-center overflow-y-auto bg-ink-950/70 p-0 sm:items-center sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose?.()
       }}
