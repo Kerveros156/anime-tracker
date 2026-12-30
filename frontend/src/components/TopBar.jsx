@@ -44,23 +44,26 @@ export default function TopBar({
 
   const dotClass =
     online === false
-      ? 'bg-slate-600'
+      ? 'bg-ink-400'
       : loadedModel
-        ? 'bg-emerald-400 shadow-[0_0_9px_rgba(52,211,153,0.85)]'
-        : 'bg-slate-600'
+        ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]'
+        : 'bg-ink-400'
 
   return (
-    <header className="relative z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b border-white/[0.055] bg-ink-950/70 px-3 backdrop-blur-xl lg:h-[68px] lg:px-7">
-      <div className="hidden min-w-0 xl:block">
-        <h1 className="truncate font-display text-[15px] font-semibold tracking-tight text-white">{title}</h1>
-        <p className="mt-0.5 max-w-[260px] truncate text-[11px] text-slate-500">{subtitle}</p>
+    <header className="relative z-40 flex h-16 shrink-0 items-center justify-between gap-3 border-b-[1.5px] border-ink/25 bg-paper-50/90 px-3 backdrop-blur-xl lg:h-[68px] lg:px-7">
+      <div className="hidden min-w-0 lg:block">
+        <div className="flex items-center gap-2">
+          <span className="h-2 w-2 rounded-sm bg-brand-500" />
+          <h1 className="truncate font-display text-[15px] font-bold tracking-tight text-ink">{title}</h1>
+        </div>
+        <p className="ml-4 mt-0.5 max-w-[260px] truncate text-[11px] text-ink-600">{subtitle}</p>
       </div>
 
-      <div className="flex items-center gap-2.5 xl:hidden">
-        <div className="glow-orb flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
-          <Sparkles size={16} strokeWidth={2.2} />
+      <div className="flex items-center gap-2.5 lg:hidden">
+        <div className="seal h-9 w-9 -rotate-2">
+          <Sparkles size={15} strokeWidth={2.2} />
         </div>
-        <span className="hidden font-display text-[14px] font-semibold tracking-tight text-white sm:inline">
+        <span className="hidden font-display text-[15px] font-bold tracking-tight text-ink sm:inline">
           Anime Tracker
         </span>
       </div>
@@ -90,10 +93,10 @@ export default function TopBar({
           aria-live="polite"
           title={vramTitle}
           className={cn(
-            'flex h-10 min-w-0 max-w-[132px] shrink-0 items-center gap-2 rounded-xl border px-2.5 text-[11.5px] font-medium sm:max-w-[220px] sm:px-3',
+            'flex h-10 min-w-0 max-w-[132px] shrink-0 items-center gap-2 rounded-xl border-[1.5px] px-2.5 font-mono text-[10.5px] font-medium sm:max-w-[220px] sm:px-3',
             loadedModel && online !== false
-              ? 'border-emerald-400/15 bg-emerald-400/[0.055] text-emerald-200'
-              : 'border-white/[0.08] bg-white/[0.035] text-slate-400',
+              ? 'border-emerald-700/35 bg-emerald-600/10 text-emerald-800'
+              : 'border-ink/20 bg-paper-50 text-ink-600',
           )}
         >
           <span className={cn('h-2 w-2 shrink-0 rounded-full', dotClass)} />
@@ -106,7 +109,7 @@ export default function TopBar({
           disabled={online !== true || loaded.length === 0 || unloading}
           aria-label="Unload model from VRAM"
           title={loaded.length ? 'Unload the loaded model and free VRAM' : 'No model is currently loaded'}
-          className="btn-ghost h-10 shrink-0 px-2.5 text-[12.5px] sm:px-3.5"
+          className="btn-ghost h-10 shrink-0 px-2.5 text-[12px] disabled:border-ink/20 disabled:bg-paper-200 disabled:text-ink-400 disabled:shadow-none sm:px-3.5"
         >
           {unloading ? <Loader2 size={14} className="animate-spin" /> : <Power size={14} />}
           <span className="hidden sm:inline">Unload</span>

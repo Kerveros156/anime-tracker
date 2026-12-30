@@ -18,12 +18,15 @@ export default function Cover({ src, alt = '', mediaType = 'ANIME', className = 
     return (
       <div
         className={cn(
-          'relative flex shrink-0 items-center justify-center overflow-hidden bg-gradient-to-br from-brand-500/25 via-ink-700 to-ink-800 text-brand-200/70',
+          'relative flex shrink-0 items-center justify-center overflow-hidden bg-paper-200 text-ink-500',
           className,
         )}
+        style={{
+          backgroundImage: 'radial-gradient(circle at 1px 1px, rgba(23,19,13,0.14) 1px, transparent 0)',
+          backgroundSize: '8px 8px',
+        }}
         aria-label={alt ? `${alt} cover unavailable` : 'Cover unavailable'}
       >
-        <div className="absolute inset-0 bg-[radial-gradient(circle_at_30%_20%,rgba(255,255,255,0.12),transparent_55%)]" />
         <Icon size={iconSize} strokeWidth={1.5} className="relative opacity-80" />
       </div>
     )
@@ -37,7 +40,7 @@ export default function Cover({ src, alt = '', mediaType = 'ANIME', className = 
       decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={cn('shrink-0 bg-ink-800 object-cover', className)}
+      className={cn('shrink-0 bg-paper-200 object-cover', className)}
     />
   )
 }

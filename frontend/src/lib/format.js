@@ -8,19 +8,19 @@ export const UNIT_LABELS = {
 }
 
 export const STATUS_META = {
-  RELEASING: { label: 'Releasing', className: 'bg-sky-400/12 text-sky-300 border border-sky-400/20' },
-  FINISHED: { label: 'Finished', className: 'bg-emerald-400/10 text-emerald-300 border border-emerald-400/20' },
+  RELEASING: { label: 'Releasing', className: 'bg-sky-500/10 text-sky-800 border border-sky-700/25' },
+  FINISHED: { label: 'Finished', className: 'bg-emerald-600/10 text-emerald-800 border border-emerald-700/25' },
   NOT_YET_RELEASED: {
     label: 'Not yet released',
-    className: 'bg-amber-400/10 text-amber-300 border border-amber-400/20',
+    className: 'bg-amber-500/15 text-amber-900 border border-amber-700/30',
   },
-  HIATUS: { label: 'On hiatus', className: 'bg-orange-400/10 text-orange-300 border border-orange-400/20' },
-  CANCELLED: { label: 'Cancelled', className: 'bg-rose-400/10 text-rose-300 border border-rose-400/20' },
+  HIATUS: { label: 'On hiatus', className: 'bg-orange-500/10 text-orange-800 border border-orange-700/25' },
+  CANCELLED: { label: 'Cancelled', className: 'bg-rose-500/10 text-rose-800 border border-rose-700/25' },
 }
 
 export const MEDIA_META = {
-  ANIME: { label: 'Anime', className: 'bg-brand-500/15 text-brand-200 border border-brand-400/20' },
-  MANGA: { label: 'Manga', className: 'bg-cyan-400/10 text-cyan-300 border border-cyan-400/20' },
+  ANIME: { label: 'Anime', className: 'bg-brand-500/10 text-brand-800 border border-brand-600/30' },
+  MANGA: { label: 'Manga', className: 'bg-indigo-500/10 text-indigo-800 border border-indigo-600/25' },
 }
 
 export function statusLabel(status) {
@@ -28,7 +28,7 @@ export function statusLabel(status) {
 }
 
 export function statusClass(status) {
-  return STATUS_META[status]?.className || 'bg-white/[0.06] text-slate-300 border border-white/10'
+  return STATUS_META[status]?.className || 'bg-ink/[0.06] text-ink-700 border border-ink/15'
 }
 
 export function mediaLabel(mediaType) {
@@ -36,7 +36,7 @@ export function mediaLabel(mediaType) {
 }
 
 export function mediaClass(mediaType) {
-  return MEDIA_META[mediaType]?.className || 'bg-white/[0.06] text-slate-300 border border-white/10'
+  return MEDIA_META[mediaType]?.className || 'bg-ink/[0.06] text-ink-700 border border-ink/15'
 }
 
 export function formatLabel(format) {

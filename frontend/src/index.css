@@ -2,9 +2,37 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ------------------------------------------------------------------ */
+/* Bundled typefaces (offline-safe, OFL licensed)                      */
+/* ------------------------------------------------------------------ */
+
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url('/fonts/BricolageGrotesque-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('/fonts/DMSans-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url('/fonts/JetBrainsMono-latin.woff2') format('woff2');
+}
+
 @layer base {
   :root {
-    color-scheme: dark;
+    color-scheme: light;
   }
 
   html,
@@ -14,19 +42,19 @@
   }
 
   body {
-    @apply bg-ink-950 font-sans text-slate-100 antialiased;
-    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    @apply bg-paper font-sans text-ink antialiased;
+    font-feature-settings: 'ss01', 'cv11';
     overflow: hidden;
   }
 
   ::selection {
-    background: rgba(139, 124, 246, 0.35);
-    color: #fff;
+    background: #cf452b;
+    color: #fcf9f1;
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+    scrollbar-color: rgba(23, 19, 13, 0.28) transparent;
   }
 
   *::-webkit-scrollbar {
@@ -39,14 +67,14 @@
   }
 
   *::-webkit-scrollbar-thumb {
-    background-color: rgba(148, 163, 184, 0.2);
+    background-color: rgba(23, 19, 13, 0.22);
     border: 2px solid transparent;
     border-radius: 999px;
     background-clip: content-box;
   }
 
   *::-webkit-scrollbar-thumb:hover {
-    background-color: rgba(148, 163, 184, 0.38);
+    background-color: rgba(23, 19, 13, 0.4);
   }
 
   input[type='number']::-webkit-outer-spin-button,
@@ -68,7 +96,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid rgba(155, 139, 255, 0.75);
+    outline: 2px solid #b3341e;
     outline-offset: 2px;
   }
 
@@ -79,68 +107,93 @@
 
 @layer components {
   .app-bg {
-    background:
-      radial-gradient(1100px 520px at 82% -10%, rgba(117, 99, 234, 0.13), transparent 62%),
-      radial-gradient(760px 420px at 8% 108%, rgba(34, 211, 238, 0.055), transparent 62%),
-      #08090d;
+    background-color: #f4efe3;
+    background-image:
+      radial-gradient(circle at 1px 1px, rgba(23, 19, 13, 0.07) 1px, transparent 0),
+      radial-gradient(900px 520px at 88% -12%, rgba(207, 69, 43, 0.08), transparent 62%),
+      radial-gradient(760px 460px at 0% 112%, rgba(34, 48, 122, 0.06), transparent 62%);
+    background-size: 18px 18px, auto, auto;
   }
 
   .panel {
-    @apply rounded-2xl border border-white/[0.07] bg-ink-850 shadow-card;
+    @apply rounded-2xl border-[1.5px] border-ink/15 bg-paper-50 shadow-card;
+  }
+
+  .panel-ink {
+    @apply rounded-2xl border-[1.5px] border-ink bg-ink text-paper-100 shadow-lift;
+  }
+
+  .eyebrow {
+    @apply font-mono text-[10px] font-semibold uppercase tracking-[0.2em] text-brand-700;
   }
 
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-xl text-sm font-medium transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-45;
-  }
-
-  .btn-ghost {
-    @apply btn border border-white/[0.08] bg-white/[0.035] text-slate-200 hover:border-white/[0.14] hover:bg-white/[0.075] active:scale-[0.98];
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border-[1.5px] px-3 font-semibold transition-all duration-150 disabled:cursor-not-allowed disabled:opacity-45 disabled:shadow-none;
   }
 
   .btn-primary {
-    @apply btn bg-gradient-to-r from-brand-500 to-brand-600 text-white shadow-[0_10px_30px_-12px_rgba(139,124,246,0.9)] hover:from-brand-400 hover:to-brand-500 active:scale-[0.98];
+    @apply btn border-ink bg-brand-500 text-paper-50 shadow-ink hover:-translate-x-px hover:-translate-y-px hover:bg-brand-400 hover:shadow-ink-lg active:translate-x-px active:translate-y-px active:shadow-none;
+  }
+
+  .btn-ghost {
+    @apply btn border-ink/70 bg-paper-50 text-ink shadow-[2px_2px_0_0_rgba(23,19,13,0.22)] hover:-translate-x-px hover:-translate-y-px hover:border-ink hover:bg-paper-100 hover:shadow-ink active:translate-x-px active:translate-y-px active:shadow-none;
   }
 
   .btn-soft {
-    @apply btn bg-brand-500/15 text-brand-200 hover:bg-brand-500/25 active:scale-[0.98];
+    @apply btn border-brand-600/60 bg-brand-100 text-brand-800 shadow-[2px_2px_0_0_rgba(179,52,30,0.28)] hover:-translate-x-px hover:-translate-y-px hover:border-brand-700 hover:bg-brand-200 hover:shadow-[4px_4px_0_0_rgba(179,52,30,0.32)] active:translate-x-px active:translate-y-px active:shadow-none;
+  }
+
+  .btn-ink {
+    @apply btn border-ink bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(23,19,13,0.35)] hover:-translate-x-px hover:-translate-y-px hover:bg-ink-700 active:translate-x-px active:translate-y-px active:shadow-none;
   }
 
   .chip {
-    @apply inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-medium leading-none;
+    @apply inline-flex items-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 font-mono text-[10px] font-medium uppercase leading-none tracking-[0.06em];
   }
 
   .field {
-    @apply w-full rounded-xl border border-white/[0.09] bg-white/[0.035] px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 transition-colors focus:border-brand-400/60 focus:bg-white/[0.055];
+    @apply w-full rounded-xl border-[1.5px] border-ink/25 bg-paper-50 px-3.5 py-2.5 text-sm text-ink placeholder:text-ink-500/70 transition-colors focus:border-brand-600 focus:bg-white;
   }
 
   .segmented {
-    @apply inline-flex items-center gap-1 rounded-xl border border-white/[0.07] bg-white/[0.03] p-1;
+    @apply inline-flex items-center gap-1 rounded-xl border-[1.5px] border-ink/25 bg-paper-200/70 p-1;
   }
 
   .segmented-btn {
-    @apply rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition-all hover:text-slate-200;
+    @apply rounded-lg px-3 py-1.5 font-mono text-[11px] font-medium uppercase tracking-wide text-ink-600 transition-all hover:text-ink;
   }
 
   .segmented-btn-active {
-    @apply bg-white/[0.11] text-white shadow-sm;
+    @apply bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(207,69,43,0.9)] hover:text-paper-50;
   }
 
   .icon-btn {
-    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-slate-300 transition-all hover:border-white/[0.15] hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border-[1.5px] border-ink/25 bg-paper-50 text-ink-700 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] transition-all hover:-translate-x-px hover:-translate-y-px hover:border-ink hover:bg-paper-100 hover:text-ink hover:shadow-ink disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none;
   }
 
-  .glow-orb {
-    background:
-      radial-gradient(circle at 28% 28%, rgba(255, 255, 255, 0.38), transparent 46%),
-      linear-gradient(135deg, #a394ff 0%, #7563ea 48%, #e879f9 100%);
+  .seal {
+    @apply relative inline-flex shrink-0 items-center justify-center rounded-[10px] border-2 border-brand-700 bg-brand-500 font-display font-extrabold text-paper-50 shadow-seal;
+  }
+
+  .seal::after {
+    content: '';
+    position: absolute;
+    inset: 3px;
+    border: 1px solid rgba(252, 249, 241, 0.38);
+    border-radius: 6px;
+    pointer-events: none;
+  }
+
+  .stamp-box {
+    @apply inline-flex items-center gap-2 rounded-lg border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-3 py-1.5 font-mono text-[10.5px] font-medium uppercase tracking-wider text-ink-600;
   }
 
   .shimmer {
     background: linear-gradient(
       90deg,
-      rgba(255, 255, 255, 0.035) 0%,
-      rgba(255, 255, 255, 0.085) 45%,
-      rgba(255, 255, 255, 0.035) 90%
+      rgba(23, 19, 13, 0.055) 0%,
+      rgba(23, 19, 13, 0.12) 45%,
+      rgba(23, 19, 13, 0.055) 90%
     );
     background-size: 200% 100%;
     animation: shimmer 1.8s linear infinite;
@@ -165,21 +218,22 @@
   .range-brand::-webkit-slider-thumb {
     -webkit-appearance: none;
     appearance: none;
-    height: 18px;
-    width: 18px;
-    border-radius: 999px;
-    background: #fff;
-    border: 4px solid #8b7cf6;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.5);
+    height: 20px;
+    width: 20px;
+    border-radius: 6px;
+    background: #fcf9f1;
+    border: 3px solid #cf452b;
+    box-shadow: 2px 2px 0 0 #17130d;
     cursor: pointer;
   }
 
   .range-brand::-moz-range-thumb {
-    height: 14px;
-    width: 14px;
-    border-radius: 999px;
-    background: #fff;
-    border: 4px solid #8b7cf6;
+    height: 16px;
+    width: 16px;
+    border-radius: 6px;
+    background: #fcf9f1;
+    border: 3px solid #cf452b;
+    box-shadow: 2px 2px 0 0 #17130d;
     cursor: pointer;
   }
 
@@ -210,7 +264,7 @@
 /* ------------------------------------------------------------------ */
 
 .markdown {
-  @apply text-[14.5px] leading-[1.75] text-slate-200;
+  @apply text-[14.5px] leading-[1.75] text-ink-800;
   overflow-wrap: anywhere;
 }
 
@@ -227,39 +281,39 @@
 }
 
 .markdown h1 {
-  @apply mb-3 mt-5 text-xl font-semibold tracking-tight text-white;
+  @apply mb-3 mt-5 font-display text-xl font-bold tracking-tight text-ink;
 }
 
 .markdown h2 {
-  @apply mb-2.5 mt-5 text-lg font-semibold tracking-tight text-white;
+  @apply mb-2.5 mt-5 font-display text-lg font-bold tracking-tight text-ink;
 }
 
 .markdown h3 {
-  @apply mb-2 mt-4 text-base font-semibold text-white;
+  @apply mb-2 mt-4 font-display text-base font-bold text-ink;
 }
 
 .markdown h4 {
-  @apply mb-1.5 mt-3 text-sm font-semibold text-white;
+  @apply mb-1.5 mt-3 text-sm font-semibold text-ink;
 }
 
 .markdown strong {
-  @apply font-semibold text-white;
+  @apply font-semibold text-ink;
 }
 
 .markdown em {
-  @apply text-slate-200;
+  @apply text-ink-700;
 }
 
 .markdown a {
-  @apply font-medium text-brand-300 underline decoration-brand-400/40 underline-offset-2 transition-colors hover:text-brand-200 hover:decoration-brand-300;
+  @apply font-medium text-brand-700 underline decoration-brand-500/40 underline-offset-2 transition-colors hover:text-brand-600 hover:decoration-brand-600;
 }
 
 .markdown ul {
-  @apply my-3 list-disc space-y-1.5 pl-5 marker:text-brand-400;
+  @apply my-3 list-disc space-y-1.5 pl-5 marker:text-brand-600;
 }
 
 .markdown ol {
-  @apply my-3 list-decimal space-y-1.5 pl-5 marker:font-medium marker:text-brand-300;
+  @apply my-3 list-decimal space-y-1.5 pl-5 marker:font-mono marker:font-medium marker:text-brand-700;
 }
 
 .markdown li > p {
@@ -271,7 +325,7 @@
 }
 
 .markdown blockquote {
-  @apply my-3 rounded-r-xl border-l-2 border-brand-400/60 bg-brand-500/[0.07] py-2.5 pl-4 pr-3 text-slate-300;
+  @apply my-3 rounded-r-xl border-l-[3px] border-brand-500 bg-brand-500/[0.06] py-2.5 pl-4 pr-3 text-ink-700;
 }
 
 .markdown blockquote p {
@@ -279,40 +333,40 @@
 }
 
 .markdown code {
-  @apply rounded-md border border-white/[0.08] bg-white/[0.07] px-1.5 py-0.5 font-mono text-[12.5px] text-brand-200;
+  @apply rounded-md border border-ink/15 bg-ink/[0.07] px-1.5 py-0.5 font-mono text-[12.5px] text-brand-800;
 }
 
 .markdown pre {
-  @apply my-4 overflow-x-auto rounded-2xl border border-white/[0.08] bg-[#0a0c12] p-4 shadow-inner;
+  @apply my-4 overflow-x-auto rounded-2xl border-[1.5px] border-ink bg-ink-900 p-4 shadow-card;
 }
 
 .markdown pre code {
-  @apply border-0 bg-transparent p-0 text-[12.5px] leading-relaxed text-slate-200;
+  @apply border-0 bg-transparent p-0 text-[12.5px] leading-relaxed text-paper-100;
   white-space: pre;
 }
 
 .markdown hr {
-  @apply my-5 border-white/[0.08];
+  @apply my-5 border-ink/15;
 }
 
 .markdown table {
-  @apply my-4 block w-full max-w-full overflow-x-auto rounded-xl border border-white/[0.08] text-left text-sm;
+  @apply my-4 block w-full max-w-full overflow-x-auto rounded-xl border-[1.5px] border-ink/20 text-left text-sm;
   border-collapse: separate;
   border-spacing: 0;
 }
 
 .markdown thead {
-  @apply bg-white/[0.045];
+  @apply bg-paper-200;
 }
 
 .markdown th {
-  @apply whitespace-nowrap px-3.5 py-2.5 text-xs font-semibold uppercase tracking-wider text-slate-300;
+  @apply whitespace-nowrap px-3.5 py-2.5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-ink-600;
 }
 
 .markdown td {
-  @apply border-t border-white/[0.06] px-3.5 py-2.5 align-top text-slate-300;
+  @apply border-t border-ink/10 px-3.5 py-2.5 align-top text-ink-800;
 }
 
 .markdown input[type='checkbox'] {
-  @apply mr-1.5 accent-brand-500;
+  @apply mr-1.5 accent-brand-600;
 }

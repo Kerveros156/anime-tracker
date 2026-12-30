@@ -180,7 +180,7 @@ export default function SettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-[75] flex items-end justify-center overflow-y-auto bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      className="fixed inset-0 z-[75] flex items-end justify-center overflow-y-auto bg-ink-950/65 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose?.()
       }}
@@ -191,18 +191,18 @@ export default function SettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="settings-title"
-        className="relative my-0 w-full max-w-2xl animate-fade-up rounded-t-3xl border border-white/[0.1] bg-[#10131b] shadow-float outline-none sm:my-auto sm:rounded-3xl"
+        className="relative my-0 w-full max-w-2xl animate-fade-up rounded-t-2xl border-2 border-ink bg-paper-50 shadow-float outline-none sm:my-auto sm:rounded-2xl"
       >
-        <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-4 sm:px-6">
+        <div className="flex items-center justify-between gap-3 border-b-[1.5px] border-ink/10 px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] text-brand-200">
+            <span className="seal h-10 w-10 -rotate-2">
               <SlidersHorizontal size={17} />
             </span>
             <div className="min-w-0">
-              <h2 id="settings-title" className="font-display text-[16px] font-semibold tracking-tight text-white">
+              <h2 id="settings-title" className="font-display text-[19px] font-extrabold tracking-tight text-ink">
                 Settings &amp; Sync
               </h2>
-              <p className="mt-0.5 truncate text-[11.5px] text-slate-500">
+              <p className="mt-0.5 truncate text-[11.5px] text-ink-500">
                 Engine controls, AniList metadata and backups
               </p>
             </div>
@@ -212,32 +212,34 @@ export default function SettingsModal({
           </button>
         </div>
 
-        <div className="max-h-[calc(100vh-88px)] space-y-5 overflow-y-auto p-5 sm:max-h-[calc(100vh-160px)] sm:p-6">
+        <div className="max-h-[calc(100vh-88px)] space-y-4 overflow-y-auto p-5 sm:max-h-[calc(100vh-160px)] sm:p-6">
           {/* Engine / context window */}
-          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="flex items-start gap-2.5">
-                <Cpu size={16} className="mt-0.5 shrink-0 text-brand-300" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-brand-50 text-brand-700">
+                  <Cpu size={16} />
+                </span>
                 <div>
-                  <h3 className="text-[13.5px] font-medium text-slate-100">Local model engine</h3>
-                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">
-                    Sent as <code className="font-mono text-[10.5px] text-slate-400">options.num_ctx</code> and{' '}
-                    <code className="font-mono text-[10.5px] text-slate-400">keep_alive</code> on every Ollama call.
+                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Local model engine</h3>
+                  <p className="mt-0.5 text-[11.5px] leading-relaxed text-ink-500">
+                    Sent as <code className="rounded border border-ink/15 bg-paper-100 px-1 font-mono text-[10px] text-ink-700">options.num_ctx</code> and{' '}
+                    <code className="rounded border border-ink/15 bg-paper-100 px-1 font-mono text-[10px] text-ink-700">keep_alive</code> on every Ollama call.
                   </p>
                 </div>
               </div>
               <span
                 className={cn(
-                  'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-1 text-[10.5px] font-medium',
+                  'inline-flex shrink-0 items-center gap-1.5 rounded-md border-[1.5px] px-2 py-1 font-mono text-[10px] font-medium uppercase tracking-wide',
                   ollamaOnline
-                    ? 'border-emerald-400/20 bg-emerald-400/[0.07] text-emerald-300'
-                    : 'border-white/[0.08] bg-white/[0.03] text-slate-400',
+                    ? 'border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
+                    : 'border-ink/15 bg-paper-100 text-ink-500',
                 )}
               >
                 <span
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    ollamaOnline ? 'bg-emerald-400' : 'bg-slate-600',
+                    ollamaOnline ? 'bg-emerald-600' : 'bg-ink-400',
                   )}
                 />
                 {ollamaOnline ? 'Ollama online' : 'Ollama offline'}
@@ -245,23 +247,23 @@ export default function SettingsModal({
             </div>
 
             {activeModel && (
-              <div className="mt-3 rounded-xl border border-white/[0.06] bg-black/15 px-3 py-2 text-[11.5px] text-slate-400">
-                Active model: <span className="font-medium text-slate-200">{activeModel}</span>
+              <div className="mt-3 rounded-lg border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-3 py-2 font-mono text-[10.5px] text-ink-600">
+                Active model: <span className="font-semibold text-ink-900">{activeModel}</span>
               </div>
             )}
 
             <div className="mt-5">
               <div className="flex flex-wrap items-end justify-between gap-2">
                 <div>
-                  <label htmlFor="num-ctx-range" className="block text-[12px] font-medium text-slate-200">
-                    Context window <span className="text-slate-500">(num_ctx)</span>
+                  <label htmlFor="num-ctx-range" className="block text-[12.5px] font-semibold text-ink">
+                    Context window <span className="font-normal text-ink-500">(num_ctx)</span>
                   </label>
-                  <p className="mt-0.5 text-[11px] text-slate-500">
+                  <p className="mt-0.5 text-[11px] text-ink-500">
                     Bigger keeps more chat history in mind, but uses more VRAM. Max 64K.
                   </p>
                 </div>
-                <div className="rounded-lg border border-brand-400/25 bg-brand-500/10 px-2.5 py-1 font-mono text-[12.5px] font-semibold text-brand-100">
-                  {formatCtx(numCtx)} <span className="font-sans text-[10.5px] font-normal text-brand-300/80">tokens</span>
+                <div className="rounded-lg border-[1.5px] border-brand-600/50 bg-brand-50 px-2.5 py-1 font-mono text-[12.5px] font-bold text-brand-800">
+                  {formatCtx(numCtx)} <span className="font-sans text-[10.5px] font-medium text-brand-700/80">tokens</span>
                 </div>
               </div>
 
@@ -278,12 +280,12 @@ export default function SettingsModal({
                 }}
                 className="range-brand mt-4 w-full"
                 style={{
-                  background: `linear-gradient(to right, #8b7cf6 0%, #8b7cf6 ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(255,255,255,0.09) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(255,255,255,0.09) 100%)`,
+                  background: `linear-gradient(to right, #cf452b 0%, #cf452b ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(23,19,13,0.13) ${((Number(numCtx) - MIN_CTX) / (MAX_CTX - MIN_CTX)) * 100}%, rgba(23,19,13,0.13) 100%)`,
                 }}
                 aria-valuetext={`${numCtx} tokens`}
               />
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10.5px] tabular-nums text-slate-600">
+                <span className="font-mono text-[10px] tabular-nums text-ink-500">
                   {MIN_CTX.toLocaleString()} min
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -296,27 +298,27 @@ export default function SettingsModal({
                         setSaveError(null)
                       }}
                       className={cn(
-                        'rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors',
+                        'rounded-lg border-[1.5px] px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-all',
                         Number(numCtx) === preset.value
-                          ? 'border-brand-400/35 bg-brand-500/15 text-brand-100'
-                          : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200',
+                          ? 'border-ink bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(207,69,43,0.85)]'
+                          : 'border-ink/20 bg-paper-50 text-ink-600 hover:border-ink hover:bg-paper-100 hover:text-ink',
                       )}
                     >
                       {preset.label}
                     </button>
                   ))}
                 </div>
-                <span className="text-[10.5px] tabular-nums text-slate-600">
+                <span className="font-mono text-[10px] tabular-nums text-ink-500">
                   {MAX_CTX.toLocaleString()} max
                 </span>
               </div>
             </div>
 
             <div className="mt-5">
-              <label htmlFor="keep-alive-input" className="block text-[12px] font-medium text-slate-200">
-                Keep model loaded <span className="text-slate-500">(keep_alive)</span>
+              <label htmlFor="keep-alive-input" className="block text-[12.5px] font-semibold text-ink">
+                Keep model loaded <span className="font-normal text-ink-500">(keep_alive)</span>
               </label>
-              <p className="mt-0.5 text-[11px] text-slate-500">
+              <p className="mt-0.5 text-[11px] text-ink-500">
                 How long Ollama keeps the model in VRAM after a request. Use −1 or Forever to never auto-unload.
               </p>
               <div className="mt-2.5 flex flex-col gap-2 sm:flex-row sm:items-center">
@@ -329,7 +331,7 @@ export default function SettingsModal({
                   spellCheck={false}
                   className={cn(
                     'field h-10 w-full font-mono text-[13px] sm:w-36',
-                    !keepAliveValid && 'border-rose-400/50 focus:border-rose-400/70',
+                    !keepAliveValid && 'border-rose-600 focus:border-rose-700',
                   )}
                 />
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -339,10 +341,10 @@ export default function SettingsModal({
                       type="button"
                       onClick={() => handleKeepAliveInput(preset.value)}
                       className={cn(
-                        'rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors',
+                        'rounded-lg border-[1.5px] px-2.5 py-1.5 font-mono text-[10.5px] font-semibold transition-all',
                         keepAliveTrimmed === preset.value
-                          ? 'border-brand-400/35 bg-brand-500/15 text-brand-100'
-                          : 'border-white/[0.08] bg-white/[0.03] text-slate-400 hover:bg-white/[0.07] hover:text-slate-200',
+                          ? 'border-ink bg-ink text-paper-50 shadow-[2px_2px_0_0_rgba(207,69,43,0.85)]'
+                          : 'border-ink/20 bg-paper-50 text-ink-600 hover:border-ink hover:bg-paper-100 hover:text-ink',
                       )}
                     >
                       {preset.label}
@@ -351,7 +353,7 @@ export default function SettingsModal({
                 </div>
               </div>
               {!keepAliveValid && (
-                <p className="mt-2 text-[11px] text-rose-300">
+                <p className="mt-2 text-[11px] font-medium text-rose-800">
                   Use values like 5m, 30m, 1h30m, −1, or a number of seconds.
                 </p>
               )}
@@ -360,14 +362,14 @@ export default function SettingsModal({
             {saveError && (
               <div
                 role="alert"
-                className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] text-rose-100"
+                className="mt-4 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] text-rose-950"
               >
-                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                 {saveError}
               </div>
             )}
 
-            <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+            <div className="mt-4 flex flex-wrap items-center justify-end gap-2 border-t border-dashed border-ink/15 pt-4">
               {dirty && (
                 <button
                   type="button"
@@ -395,13 +397,15 @@ export default function SettingsModal({
           </section>
 
           {/* AI models */}
-          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-2.5">
-                <HardDriveDownload size={16} className="mt-0.5 shrink-0 text-brand-300" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-brand-50 text-brand-700">
+                  <HardDriveDownload size={16} />
+                </span>
                 <div>
-                  <h3 className="text-[13.5px] font-medium text-slate-100">AI models</h3>
-                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">AI models</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-ink-500">
                     Install Small (Qwen 3.5 4B), Medium (Qwen 3.5 9B) or Large (Gemma 4 12B) with one click, or switch
                     the active model. Downloads run in the background — no terminal needed.
                   </p>
@@ -422,13 +426,15 @@ export default function SettingsModal({
           </section>
 
           {/* AniList */}
-          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-2.5">
-                <RefreshCw size={16} className="mt-0.5 shrink-0 text-sky-300" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-sky-500/10 text-sky-800">
+                  <RefreshCw size={16} />
+                </span>
                 <div>
-                  <h3 className="text-[13.5px] font-medium text-slate-100">AniList data</h3>
-                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">AniList data</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-ink-500">
                     Re-fetch cover art, release status, episode/chapter counts and air times for every title linked
                     to AniList. Your ranks, progress and notes are never touched.
                   </p>
@@ -448,19 +454,19 @@ export default function SettingsModal({
             {syncError && (
               <div
                 role="alert"
-                className="mt-3.5 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
               >
-                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                 {syncError}
               </div>
             )}
             {syncResult && (
-              <div className="mt-3.5 flex items-start gap-2 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.07] px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-100">
-                <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300" />
+              <div className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-emerald-700/30 bg-emerald-600/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-900">
+                <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-700" />
                 <span>
                   {syncResult.message}
                   {syncResult.total > 0 && (
-                    <span className="mt-0.5 block text-[11px] text-emerald-200/70">
+                    <span className="mt-0.5 block font-mono text-[10.5px] text-emerald-800/80">
                       {syncResult.updated} updated · {syncResult.failed} failed · {syncResult.total} linked total
                     </span>
                   )}
@@ -470,13 +476,15 @@ export default function SettingsModal({
           </section>
 
           {/* Backup */}
-          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-2.5">
-                <DatabaseBackup size={16} className="mt-0.5 shrink-0 text-emerald-300" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-emerald-600/10 text-emerald-800">
+                  <DatabaseBackup size={16} />
+                </span>
                 <div>
-                  <h3 className="text-[13.5px] font-medium text-slate-100">Backup &amp; export</h3>
-                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Backup &amp; export</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-ink-500">
                     Download a portable JSON snapshot of your ranked list, notes, chat history, cached
                     recommendations and settings. Nothing is uploaded anywhere.
                   </p>
@@ -495,21 +503,21 @@ export default function SettingsModal({
             {exportError && (
               <div
                 role="alert"
-                className="mt-3.5 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
               >
-                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                 {exportError}
               </div>
             )}
-            <div className="mt-4 flex items-start gap-2 rounded-xl border border-white/[0.055] bg-black/15 px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-500">
-              <HardDriveDownload size={13} className="mt-0.5 shrink-0 text-slate-500" />
+            <div className="mt-4 flex items-start gap-2 rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-3.5 py-2.5 text-[11px] leading-relaxed text-ink-600">
+              <HardDriveDownload size={13} className="mt-0.5 shrink-0 text-ink-500" />
               <span>
-                Your live database is <code className="font-mono text-[10.5px] text-slate-400">tracker.db</code> in
+                Your live database is <code className="rounded border border-ink/15 bg-paper-50 px-1 font-mono text-[10px] text-ink-800">tracker.db</code> in
                 your app data folder
                 {health?.database_path ? (
                   <>
                     {' '}
-                    (<code className="break-all font-mono text-[10.5px] text-slate-400">{health.database_path}</code>)
+                    (<code className="break-all font-mono text-[10px] text-ink-800">{health.database_path}</code>)
                   </>
                 ) : (
                   ' (on Windows: %LOCALAPPDATA%\\AnimeTracker)'
@@ -520,15 +528,17 @@ export default function SettingsModal({
           </section>
 
           {/* Updates */}
-          <section className="rounded-2xl border border-white/[0.07] bg-white/[0.022] p-4 sm:p-5">
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
             <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
               <div className="flex items-start gap-2.5">
-                <ArrowUpCircle size={16} className="mt-0.5 shrink-0 text-fuchsia-300" />
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-brand-50 text-brand-700">
+                  <ArrowUpCircle size={16} />
+                </span>
                 <div>
-                  <h3 className="text-[13.5px] font-medium text-slate-100">Updates</h3>
-                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-slate-500">
+                  <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">Updates</h3>
+                  <p className="mt-1 max-w-md text-[11.5px] leading-relaxed text-ink-500">
                     You&apos;re running{' '}
-                    <span className="font-medium text-slate-300">
+                    <span className="font-semibold text-ink-800">
                       Anime Tracker v{health?.version || updateInfo?.current_version || '…'}
                     </span>
                     {health?.packaged ? ' (installed desktop app)' : ''}. New versions are announced in a banner
@@ -537,17 +547,17 @@ export default function SettingsModal({
                   {updateInfo?.error && (
                     <div
                       role="alert"
-                      className="mt-2.5 flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.06] px-3 py-2 text-[11.5px] leading-relaxed text-amber-100"
+                      className="mt-2.5 flex items-start gap-2 rounded-xl border-[1.5px] border-amber-700/35 bg-amber-100/70 px-3 py-2 text-[11.5px] leading-relaxed text-amber-950"
                     >
-                      <AlertCircle size={13} className="mt-0.5 shrink-0 text-amber-300" />
+                      <AlertCircle size={13} className="mt-0.5 shrink-0 text-amber-700" />
                       {updateInfo.error}
                     </div>
                   )}
                   {updateInfo && !updateInfo.error && updateInfo.update_available && updateInfo.latest_version && (
-                    <div className="mt-2.5 flex items-start gap-2 rounded-xl border border-brand-400/25 bg-brand-500/[0.08] px-3 py-2 text-[11.5px] leading-relaxed text-brand-50">
-                      <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-brand-200" />
+                    <div className="mt-2.5 flex items-start gap-2 rounded-xl border-[1.5px] border-brand-600/40 bg-brand-50 px-3 py-2 text-[11.5px] leading-relaxed text-brand-900">
+                      <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-brand-600" />
                       <span>
-                        <span className="font-medium">v{updateInfo.latest_version} is available.</span>{' '}
+                        <span className="font-semibold">v{updateInfo.latest_version} is available.</span>{' '}
                         {updateInfo.can_self_update
                           ? 'Install it with one click — Anime Tracker restarts automatically.'
                           : 'Download the installer from the GitHub release page.'}
@@ -555,8 +565,8 @@ export default function SettingsModal({
                     </div>
                   )}
                   {updateInfo && !updateInfo.error && !updateInfo.update_available && updateInfo.latest_version && (
-                    <div className="mt-2.5 flex items-center gap-2 text-[11.5px] text-emerald-300/90">
-                      <CheckCircle2 size={13} className="shrink-0 text-emerald-400/80" />
+                    <div className="mt-2.5 flex items-center gap-2 text-[11.5px] font-medium text-emerald-800">
+                      <CheckCircle2 size={13} className="shrink-0 text-emerald-700" />
                       You&apos;re on the latest version.
                     </div>
                   )}
@@ -593,8 +603,8 @@ export default function SettingsModal({
             </div>
           </section>
 
-          <div className="flex items-start gap-2 px-1 text-[11px] leading-relaxed text-slate-600">
-            <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-400/70" />
+          <div className="flex items-start gap-2 rounded-xl border border-dashed border-ink/15 px-3.5 py-2.5 text-[11px] leading-relaxed text-ink-500">
+            <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-700" />
             <span>
               Local-first by design: chat, rankings and notes are stored on this PC. Only AniList cover images,
               metadata queries and update checks to GitHub (for the public release feed) leave the machine.

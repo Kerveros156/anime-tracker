@@ -21,32 +21,34 @@ function ModelMeta({ model, loaded, active, isDefault, onSelect, disabled }) {
       disabled={disabled}
       onClick={() => onSelect(model.name)}
       className={cn(
-        'flex w-full items-center gap-3 rounded-xl px-2.5 py-2.5 text-left transition-colors disabled:cursor-wait disabled:opacity-60',
-        active ? 'bg-brand-500/[0.13]' : 'hover:bg-white/[0.05]',
+        'flex w-full items-center gap-3 rounded-xl border-[1.5px] px-2.5 py-2.5 text-left transition-colors disabled:cursor-wait disabled:opacity-60',
+        active
+          ? 'border-brand-600/50 bg-brand-50'
+          : 'border-transparent hover:border-ink/15 hover:bg-paper-200/60',
       )}
     >
       <span
         className={cn(
-          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+          'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px]',
           active
-            ? 'border-brand-400/30 bg-brand-500/20 text-brand-200'
-            : 'border-white/[0.07] bg-white/[0.035] text-slate-400',
+            ? 'border-brand-700 bg-brand-500 text-paper-50 shadow-seal'
+            : 'border-ink/20 bg-paper-100 text-ink-600',
         )}
       >
         <Cpu size={15} />
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex items-center gap-1.5">
-          <span className={cn('truncate text-[13px] font-medium', active ? 'text-white' : 'text-slate-200')}>
+          <span className={cn('truncate text-[13px] font-semibold', active ? 'text-brand-900' : 'text-ink')}>
             {model.name}
           </span>
           {isDefault && (
-            <span title="Default model" className="inline-flex shrink-0 items-center text-brand-300">
-              <Pin size={11} className="fill-brand-300/30" />
+            <span title="Default model" className="inline-flex shrink-0 items-center text-brand-600">
+              <Pin size={11} className="fill-brand-500/30" />
             </span>
           )}
         </span>
-        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-slate-500">
+        <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-[10px] text-ink-500">
           {[model.parameter_size, model.quantization_level, model.size_gb ? `${model.size_gb} GB` : null]
             .filter(Boolean)
             .join(' · ') || 'Local Ollama model'}
@@ -55,15 +57,15 @@ function ModelMeta({ model, loaded, active, isDefault, onSelect, disabled }) {
       <span className="flex shrink-0 items-center gap-1.5">
         {loaded && (
           <span
-            className="flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-1.5 py-0.5 text-[9.5px] font-medium text-emerald-300"
+            className="flex items-center gap-1 rounded-md border border-emerald-700/25 bg-emerald-600/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-emerald-800"
             title="Currently loaded in VRAM"
           >
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
             VRAM
           </span>
         )}
         {active && (
-          <span className="flex h-5 w-5 items-center justify-center rounded-full bg-brand-500 text-white">
+          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-brand-500 text-paper-50">
             <Check size={12} strokeWidth={3} />
           </span>
         )}
@@ -143,46 +145,48 @@ export default function ModelSelector({
         aria-label={`Model selector, current model ${activeModel}`}
         aria-busy={switching || undefined}
         className={cn(
-          'flex h-10 w-full items-center gap-2 rounded-xl border px-2.5 text-left transition-all disabled:cursor-wait sm:w-[232px]',
+          'flex h-10 w-full items-center gap-2 rounded-xl border-[1.5px] px-2.5 text-left transition-all disabled:cursor-wait sm:w-[236px]',
           open
-            ? 'border-brand-400/40 bg-white/[0.07]'
-            : 'border-white/[0.08] bg-white/[0.035] hover:border-white/[0.15] hover:bg-white/[0.065]',
+            ? 'border-ink bg-paper-50 shadow-ink'
+            : 'border-ink/25 bg-paper-50 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] hover:border-ink hover:bg-paper-100',
         )}
       >
         {switching ? (
-          <Loader2 size={13} className="shrink-0 animate-spin text-brand-300" />
+          <Loader2 size={13} className="shrink-0 animate-spin text-brand-600" />
         ) : (
           <span
             className={cn(
               'h-2 w-2 shrink-0 rounded-full',
-              activeLoaded ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]' : 'bg-slate-600',
+              activeLoaded ? 'bg-emerald-500 shadow-[0_0_0_3px_rgba(16,185,129,0.18)]' : 'bg-ink-300',
             )}
           />
         )}
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-slate-100">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-ink">
           {activeModel || 'Select a model'}
         </span>
         {online && activeModel && !activeInstalled && (
-          <span title="Not installed yet" className="shrink-0 text-amber-300">
+          <span title="Not installed yet" className="shrink-0 text-amber-600">
             <AlertTriangle size={13} />
           </span>
         )}
         <ChevronDown
           size={15}
-          className={cn('shrink-0 text-slate-500 transition-transform duration-150', open && 'rotate-180')}
+          className={cn('shrink-0 text-ink-500 transition-transform duration-150', open && 'rotate-180')}
         />
       </button>
 
       {open && (
         <div
-          className="absolute left-0 top-full z-50 mt-2 w-[336px] max-w-[calc(100vw-24px)] origin-top-left animate-scale-in overflow-hidden rounded-2xl border border-white/[0.1] bg-[#11141c]/[0.985] shadow-float backdrop-blur-xl sm:left-auto sm:right-0 sm:origin-top-right"
+          className="absolute left-0 top-full z-50 mt-2 w-[340px] max-w-[calc(100vw-24px)] origin-top-left animate-scale-in overflow-hidden rounded-2xl border-[1.5px] border-ink bg-paper-50 shadow-float sm:left-auto sm:right-0 sm:origin-top-right"
           role="listbox"
           aria-label="Installed Ollama models"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-3.5 py-3">
+          <div className="flex items-center justify-between gap-2 border-b-[1.5px] border-ink/15 bg-paper-100 px-3.5 py-3">
             <div>
-              <div className="text-[12px] font-semibold tracking-tight text-slate-200">Ollama models</div>
-              <div className="mt-0.5 text-[10.5px] text-slate-500">Installed locally · click to switch instantly</div>
+              <div className="font-display text-[13px] font-bold tracking-tight text-ink">Ollama models</div>
+              <div className="mt-0.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
+                Installed locally · click to switch
+              </div>
             </div>
             <button
               type="button"
@@ -198,14 +202,14 @@ export default function ModelSelector({
 
           <div className="max-h-[290px] overflow-y-auto p-1.5">
             {online === false && (
-              <div className="m-1.5 rounded-xl border border-amber-400/15 bg-amber-400/[0.06] p-3.5">
-                <div className="flex items-center gap-2 text-[12.5px] font-medium text-amber-200">
+              <div className="m-1.5 rounded-xl border-[1.5px] border-dashed border-amber-700/50 bg-amber-100/70 p-3.5">
+                <div className="flex items-center gap-2 font-mono text-[10.5px] font-semibold uppercase tracking-wide text-amber-900">
                   <AlertTriangle size={14} />
                   Ollama is offline
                 </div>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-400">
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-700">
                   Anime Tracker can start the local Ollama engine for you. If it doesn&apos;t come online, run{' '}
-                  <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[10.5px] text-amber-100">
+                  <code className="rounded bg-ink px-1 py-0.5 font-mono text-[10.5px] text-paper-100">
                     ollama serve
                   </code>{' '}
                   or restart the app.
@@ -223,9 +227,9 @@ export default function ModelSelector({
             )}
 
             {online !== false && models.length === 0 && (
-              <div className="m-1.5 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3.5">
-                <div className="text-[12.5px] font-medium text-slate-200">No models installed yet</div>
-                <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-400">
+              <div className="m-1.5 rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 p-3.5">
+                <div className="font-display text-[13px] font-bold text-ink">No models installed yet</div>
+                <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-600">
                   Install a ready-to-use model right here — no terminal needed. Small works on most PCs, Medium
                   and Large are smarter if you have a bigger GPU.
                 </p>
@@ -256,10 +260,10 @@ export default function ModelSelector({
             ))}
           </div>
 
-          <div className="border-t border-white/[0.06] bg-white/[0.018] p-3">
-            <div className="mb-2.5 flex items-center justify-between gap-2 px-0.5 text-[10.5px] text-slate-500">
+          <div className="border-t-[1.5px] border-ink/15 bg-paper-100 p-3">
+            <div className="mb-2.5 flex items-center justify-between gap-2 px-0.5 font-mono text-[9.5px] uppercase tracking-wide text-ink-500">
               <span className="truncate">
-                Pinned default: <span className="font-medium text-slate-300">{defaultModel}</span>
+                Pinned default: <span className="font-semibold text-ink-700">{defaultModel}</span>
               </span>
               {contextLabel && (
                 <span className="shrink-0">
@@ -277,9 +281,9 @@ export default function ModelSelector({
               }}
               disabled={!activeModel || isDefault}
               className={cn(
-                'flex h-9 w-full items-center justify-center gap-2 rounded-xl text-[12px] font-medium transition-all',
+                'flex h-9 w-full items-center justify-center gap-2 rounded-xl text-[12px] font-semibold transition-all',
                 isDefault
-                  ? 'cursor-default border border-emerald-400/15 bg-emerald-400/[0.07] text-emerald-300'
+                  ? 'cursor-default border-[1.5px] border-emerald-700/25 bg-emerald-600/10 text-emerald-800'
                   : 'btn-primary',
               )}
             >
@@ -301,7 +305,7 @@ export default function ModelSelector({
                 setOpen(false)
                 onManageModels?.()
               }}
-              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg py-1 text-[10.5px] text-slate-400 transition-colors hover:bg-white/[0.04] hover:text-brand-200"
+              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg py-1 font-mono text-[10px] uppercase tracking-wide text-ink-600 transition-colors hover:bg-paper-200/70 hover:text-brand-700"
             >
               <Download size={11} />
               Install or manage models…
@@ -312,7 +316,7 @@ export default function ModelSelector({
                 setOpen(false)
                 onOpenSettings?.()
               }}
-              className="mt-0.5 flex w-full items-center justify-center gap-1.5 py-1 text-[10.5px] text-slate-500 transition-colors hover:text-slate-300"
+              className="mt-0.5 flex w-full items-center justify-center gap-1.5 py-1 font-mono text-[10px] uppercase tracking-wide text-ink-500 transition-colors hover:text-ink"
             >
               <SlidersHorizontal size={11} />
               Engine settings &amp; context window

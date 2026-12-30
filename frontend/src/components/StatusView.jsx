@@ -34,13 +34,13 @@ function StatusSkeleton() {
       {[0, 1, 2, 3].map((index) => (
         <div
           key={index}
-          className="flex items-center gap-4 rounded-2xl border border-white/[0.05] bg-ink-850 p-3.5"
+          className="flex items-center gap-4 rounded-xl border-[1.5px] border-ink/15 bg-paper-50 p-3.5"
         >
-          <div className="shimmer h-[92px] w-[64px] rounded-xl" />
+          <div className="shimmer h-[96px] w-[68px] rounded-lg" />
           <div className="flex-1 space-y-2.5">
-            <div className="shimmer h-4 w-2/5 rounded-full" />
-            <div className="shimmer h-3 w-1/3 rounded-full" />
-            <div className="shimmer h-7 w-56 rounded-xl" />
+            <div className="shimmer h-4 w-2/5 rounded-md" />
+            <div className="shimmer h-3 w-1/3 rounded-md" />
+            <div className="shimmer h-8 w-56 rounded-lg" />
           </div>
         </div>
       ))}
@@ -71,18 +71,18 @@ function ProgressControl({ entry, disabled, onCommit }) {
 
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex items-center overflow-hidden rounded-xl border border-white/[0.09] bg-white/[0.03]">
+      <div className="flex items-center overflow-hidden rounded-xl border-[1.5px] border-ink bg-paper-50 shadow-[2px_2px_0_0_rgba(23,19,13,0.16)]">
         <button
           type="button"
           onClick={() => onCommit(Math.max(0, Number(entry.progress || 0) - 1))}
           disabled={disabled || Number(entry.progress || 0) <= 0}
           aria-label={`Remove one ${UNIT_LABELS[entry.media_type]?.shortLower || 'unit'} from ${entry.title}`}
           title="-1"
-          className="flex h-9 w-9 items-center justify-center text-slate-300 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-9 w-9 items-center justify-center text-ink-700 transition-colors hover:bg-paper-200 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Minus size={15} />
         </button>
-        <div className="flex h-9 items-center border-x border-white/[0.07] px-1">
+        <div className="flex h-9 items-center border-x-[1.5px] border-ink/15 px-1">
           <input
             ref={inputRef}
             type="number"
@@ -110,9 +110,9 @@ function ProgressControl({ entry, disabled, onCommit }) {
             }}
             aria-label={`Current ${UNIT_LABELS[entry.media_type]?.long || 'progress'} for ${entry.title}`}
             title="Type a number and press Enter"
-            className="h-full w-12 bg-transparent text-center text-[13.5px] font-semibold tabular-nums text-white disabled:opacity-50"
+            className="h-full w-12 bg-transparent text-center text-[13.5px] font-bold tabular-nums text-ink disabled:opacity-50"
           />
-          <span className="pl-0.5 pr-1.5 text-[11.5px] tabular-nums text-slate-500">
+          <span className="pl-0.5 pr-1.5 font-mono text-[11px] tabular-nums text-ink-500">
             {max != null ? `/ ${max}` : ''}
           </span>
         </div>
@@ -122,13 +122,15 @@ function ProgressControl({ entry, disabled, onCommit }) {
           disabled={disabled || maxReached}
           aria-label={`Add one ${UNIT_LABELS[entry.media_type]?.shortLower || 'unit'} to ${entry.title}`}
           title="+1"
-          className="flex h-9 w-9 items-center justify-center text-slate-300 transition-colors hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-9 w-9 items-center justify-center text-ink-700 transition-colors hover:bg-paper-200 hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Plus size={15} />
         </button>
       </div>
       {minReached && Number(entry.progress || 0) === 0 && (
-        <span className="hidden text-[11px] text-slate-600 sm:inline">Not started yet</span>
+        <span className="hidden font-mono text-[10px] uppercase tracking-wider text-ink-500 sm:inline">
+          Not started yet
+        </span>
       )}
     </div>
   )
@@ -139,36 +141,41 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
   const behind = computeBehind(entry)
   const nextAiring = nextAiringInfo(entry, nowMs)
   const completed = Boolean(entry.user_completed)
+  const totalForBar = entry.total_units ?? entry.latest_aired_unit ?? null
+  const barPercent =
+    totalForBar && Number(totalForBar) > 0
+      ? Math.min(100, Math.max(0, Math.round((Number(entry.progress || 0) / Number(totalForBar)) * 100)))
+      : 0
 
   return (
     <article
       className={cn(
-        'group relative overflow-hidden rounded-2xl border border-white/[0.065] bg-ink-850 shadow-card transition-all duration-200 hover:border-white/[0.12] hover:bg-ink-800',
+        'group relative overflow-hidden rounded-xl border-[1.5px] border-ink/20 bg-paper-50 shadow-[3px_3px_0_0_rgba(23,19,13,0.1)] transition-all duration-200 hover:border-ink hover:shadow-ink',
         busy && 'opacity-75',
       )}
     >
       <div
         className={cn(
-          'absolute inset-y-0 left-0 w-[3px]',
+          'absolute inset-y-0 left-0 w-[4px]',
           behind > 0
-            ? 'bg-gradient-to-b from-amber-300/80 to-orange-400/60'
+            ? 'bg-amber-500'
             : nextAiring
-              ? 'bg-gradient-to-b from-sky-300/80 to-brand-400/70'
-              : 'bg-gradient-to-b from-brand-400/70 to-brand-600/40',
+              ? 'bg-indigo-600'
+              : 'bg-brand-500',
         )}
       />
       <div className="flex flex-col gap-3.5 p-3.5 pl-4 sm:flex-row sm:items-center sm:gap-4 sm:p-4 sm:pl-5">
         <button
           type="button"
           onClick={() => onOpenDetail(entry)}
-          className="relative mx-auto w-[74px] shrink-0 sm:mx-0"
+          className="relative mx-auto w-[76px] shrink-0 sm:mx-0"
           aria-label={`Open details for ${entry.title}`}
         >
           <Cover
             src={entry.cover_image}
             alt={entry.title}
             mediaType={entry.media_type}
-            className="aspect-[2/3] w-full rounded-xl border border-white/[0.08] shadow-card transition-transform duration-200 group-hover:scale-[1.02]"
+            className="aspect-[2/3] w-full rounded-lg border-[1.5px] border-ink/70 shadow-[3px_3px_0_0_rgba(23,19,13,0.22)] transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:-rotate-1"
             iconSize={22}
           />
         </button>
@@ -180,22 +187,22 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
               onClick={() => onOpenDetail(entry)}
               className="min-w-0 text-left"
             >
-              <h3 className="line-clamp-1 text-[15px] font-medium text-slate-100 transition-colors group-hover:text-white">
+              <h3 className="line-clamp-1 font-display text-[16px] font-bold tracking-tight text-ink transition-colors group-hover:text-brand-700">
                 {entry.title}
               </h3>
             </button>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className={cn('chip px-2 py-0.5 text-[10px]', mediaClass(entry.media_type))}>
+              <span className={cn('chip px-2 py-0.5 text-[9.5px]', mediaClass(entry.media_type))}>
                 {mediaLabel(entry.media_type)}
               </span>
-              <span className={cn('chip px-2 py-0.5 text-[10px]', statusClass(entry.status))}>
+              <span className={cn('chip px-2 py-0.5 text-[9.5px]', statusClass(entry.status))}>
                 {entry.status === 'RELEASING' && (
-                  <span className="h-1.5 w-1.5 animate-pulse-soft rounded-full bg-sky-300" />
+                  <span className="h-1.5 w-1.5 animate-pulse-soft rounded-full bg-sky-600" />
                 )}
                 {statusLabel(entry.status)}
               </span>
               {completed && (
-                <span className="chip border border-emerald-400/20 bg-emerald-400/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                <span className="chip border border-emerald-700/25 bg-emerald-600/10 px-2 py-0.5 text-[9.5px] text-emerald-800">
                   <Check size={10} /> You completed it
                 </span>
               )}
@@ -203,12 +210,12 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
           </div>
 
           <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1.5 text-[11.5px]">
-            <span className="font-medium text-slate-300">{progressLabel(entry)}</span>
+            <span className="font-semibold tabular-nums text-ink-800">{progressLabel(entry)}</span>
             {entry.total_units != null && (
-              <span className="text-slate-600">· {unitsSummary(entry.media_type, entry.total_units)} total</span>
+              <span className="text-ink-500">· {unitsSummary(entry.media_type, entry.total_units)} total</span>
             )}
             {behind > 0 && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/20 bg-amber-400/[0.08] px-2 py-0.5 text-[10.5px] font-medium text-amber-200">
+              <span className="inline-flex items-center gap-1 rounded-md border border-amber-700/30 bg-amber-100/70 px-2 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-wide text-amber-900">
                 <Clock3 size={10} />
                 Behind by {behind} {behind === 1 ? units.shortLower : units.plural}
               </span>
@@ -217,12 +224,12 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
               <span
                 title={nextAiring.detail}
                 className={cn(
-                  'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium',
+                  'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-wide',
                   nextAiring.tone === 'now'
-                    ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'
+                    ? 'border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
                     : nextAiring.tone === 'soon'
-                      ? 'border-sky-400/25 bg-sky-400/10 text-sky-200'
-                      : 'border-white/[0.08] bg-white/[0.035] text-slate-300',
+                      ? 'border-sky-700/30 bg-sky-500/10 text-sky-800'
+                      : 'border-ink/20 bg-paper-100 text-ink-700',
                 )}
               >
                 {nextAiring.tone === 'now' ? <Activity size={10} /> : <CalendarClock size={10} />}
@@ -230,9 +237,22 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
               </span>
             )}
           </div>
+
+          {barPercent > 0 && (
+            <div className="mt-2.5 h-1.5 max-w-md overflow-hidden rounded-full border border-ink/15 bg-paper-200">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-[width] duration-300',
+                  behind > 0 ? 'bg-amber-500' : 'bg-brand-500',
+                )}
+                style={{ width: `${barPercent}%` }}
+              />
+            </div>
+          )}
+
           {nextAiring && (
-            <div className="mt-1.5 flex items-center gap-1.5 text-[10.5px] text-slate-500">
-              <CalendarClock size={11} className="text-slate-600" />
+            <div className="mt-1.5 flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
+              <CalendarClock size={11} className="text-ink-400" />
               Scheduled for {formatUnixDate(entry.next_airing_at)}
             </div>
           )}
@@ -251,10 +271,10 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
                     : 'Mark caught up as completed'
               }
               className={cn(
-                'inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-[12px] font-medium transition-all active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50',
+                'inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] px-3 text-[12px] font-semibold transition-all active:translate-x-px active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50',
                 completed
-                  ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200 hover:bg-emerald-400/15'
-                  : 'border-white/[0.09] bg-white/[0.035] text-slate-200 hover:border-emerald-400/25 hover:bg-emerald-400/10 hover:text-emerald-200',
+                  ? 'border-emerald-700/40 bg-emerald-600/10 text-emerald-800 hover:bg-emerald-600/15'
+                  : 'border-ink/30 bg-paper-50 text-ink-800 shadow-[2px_2px_0_0_rgba(23,19,13,0.14)] hover:border-emerald-700/50 hover:bg-emerald-100/60 hover:text-emerald-900 hover:shadow-none',
               )}
             >
               <Check size={13} />
@@ -263,7 +283,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
             <button
               type="button"
               onClick={() => onOpenDetail(entry)}
-              className="ml-auto inline-flex h-9 items-center gap-1 rounded-xl px-2.5 text-[12px] font-medium text-slate-400 transition-colors hover:bg-white/[0.055] hover:text-slate-100"
+              className="ml-auto inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-[12px] font-semibold text-ink-600 transition-colors hover:bg-paper-200 hover:text-ink"
             >
               Details
               <ChevronRight size={14} />
@@ -425,25 +445,31 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-5xl px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-7">
+      <div className="mx-auto w-full max-w-5xl px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-display text-[26px] font-semibold tracking-tight text-white sm:text-[30px]">Status</h1>
-            <p className="mt-1 text-[13px] text-slate-400">
-              Only your <span className="text-slate-300">active, unfinished</span> titles — everything you&apos;re still
-              watching or reading.
+            <div className="eyebrow flex items-center gap-2">
+              <span className="h-px w-5 bg-brand-600" />
+              Now showing
+            </div>
+            <h1 className="mt-2 font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
+              Status
+            </h1>
+            <p className="mt-2.5 text-[13px] text-ink-600">
+              Only your <span className="font-semibold text-ink">active, unfinished</span> titles — everything
+              you&apos;re still watching or reading.
             </p>
           </div>
           {entries.length > 0 && (
             <div className="hidden flex-wrap items-center gap-2 sm:flex">
               {behindCount > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/15 bg-amber-400/[0.055] px-3 py-2 text-[11.5px] font-medium text-amber-200">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-700/30 bg-amber-100/70 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-amber-900">
                   <Clock3 size={13} />
                   {behindCount} behind
                 </span>
               )}
               {airingSoonCount > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/15 bg-sky-400/[0.055] px-3 py-2 text-[11.5px] font-medium text-sky-200">
+                <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/30 bg-sky-500/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-sky-800">
                   <CalendarClock size={13} />
                   {airingSoonCount} with scheduled eps
                 </span>
@@ -455,24 +481,24 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
         {errorBanner && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-400/25 bg-rose-500/[0.085] px-4 py-3 text-[12.5px] leading-relaxed text-rose-50"
+            className="mt-4 flex items-start gap-2.5 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-4 py-3 text-[12.5px] leading-relaxed text-rose-950"
           >
-            <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-700" />
             <span className="min-w-0 flex-1">{errorBanner}</span>
             <button
               type="button"
               onClick={() => setErrorBanner(null)}
-              className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium text-rose-200/80 hover:bg-white/[0.07]"
+              className="shrink-0 rounded-lg px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-rose-800 hover:bg-rose-200/60"
             >
               Dismiss
             </button>
           </div>
         )}
 
-        <div className="mb-4 mt-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="mb-4 mt-7 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-[17px] font-semibold tracking-tight text-white">In progress</h2>
-            <p className="mt-0.5 text-[11.5px] text-slate-500">
+            <h2 className="font-display text-[20px] font-extrabold tracking-tight text-ink">In progress</h2>
+            <p className="mt-0.5 text-[11.5px] text-ink-500">
               Use − / +, type a number, or mark a title completed to clear it from Status.
             </p>
           </div>
@@ -491,7 +517,7 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
                 className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
               >
                 {label}
-                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-200' : 'text-slate-600')}>
+                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
                   {counts[value]}
                 </span>
               </button>
@@ -503,9 +529,9 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
           <StatusSkeleton />
         ) : loadError ? (
           <div role="alert" className="panel flex flex-col items-center px-6 py-12 text-center">
-            <AlertCircle size={24} className="text-rose-300" />
-            <h3 className="mt-3 text-[15px] font-medium text-white">Couldn&apos;t load your status</h3>
-            <p className="mt-1.5 max-w-md text-[12.5px] text-slate-400">{loadError}</p>
+            <AlertCircle size={24} className="text-brand-600" />
+            <h3 className="mt-3 font-display text-[17px] font-bold text-ink">Couldn&apos;t load your status</h3>
+            <p className="mt-1.5 max-w-md text-[12.5px] text-ink-600">{loadError}</p>
             <button
               type="button"
               onClick={() => {
@@ -519,11 +545,13 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
           </div>
         ) : entries.length === 0 ? (
           <div className="panel flex flex-col items-center px-6 py-14 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
-              <Check size={24} strokeWidth={2.2} />
+            <div className="flex h-14 w-14 -rotate-3 items-center justify-center rounded-[10px] border-2 border-emerald-800 bg-emerald-600 text-paper-50 shadow-seal">
+              <Check size={24} strokeWidth={2.4} />
             </div>
-            <h3 className="mt-4 font-display text-xl font-semibold text-white">You&apos;re all caught up</h3>
-            <p className="mt-2 max-w-md text-[13px] leading-relaxed text-slate-400">
+            <h3 className="mt-4 font-display text-[22px] font-extrabold tracking-tight text-ink">
+              You&apos;re all caught up
+            </h3>
+            <p className="mt-2 max-w-md text-[13px] leading-relaxed text-ink-600">
               Nothing unfinished right now. Titles you add or leave in progress will show up here automatically;
               finished ones stay in My List.
             </p>
@@ -532,8 +560,8 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
             </button>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/[0.09] px-5 py-10 text-center">
-            <p className="text-[13px] text-slate-300">
+          <div className="rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-5 py-10 text-center">
+            <p className="text-[13px] text-ink-700">
               No active {filter === 'ANIME' ? 'anime' : 'manga'} right now.
             </p>
             <button
@@ -545,7 +573,7 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
             </button>
           </div>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3">
             {filtered.map((entry) => (
               <StatusCard
                 key={entry.id}

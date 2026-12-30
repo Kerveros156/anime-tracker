@@ -68,22 +68,22 @@ function ToolBadge({ tool }) {
     <span
       title={tool.summary || tool.error || tool.label}
       className={cn(
-        'inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium leading-none',
+        'inline-flex max-w-full items-center gap-1.5 rounded-md border-[1.5px] px-2 py-1 font-mono text-[10.5px] font-medium leading-none',
         failed
-          ? 'border-amber-400/20 bg-amber-400/[0.06] text-amber-200'
-          : 'border-white/[0.07] bg-white/[0.035] text-slate-300',
+          ? 'border-amber-700/40 bg-amber-100/70 text-amber-900'
+          : 'border-ink/20 bg-paper-50 text-ink-700',
       )}
     >
       {running ? (
-        <Loader2 size={11} className="shrink-0 animate-spin text-brand-300" />
+        <Loader2 size={11} className="shrink-0 animate-spin text-brand-600" />
       ) : failed ? (
-        <AlertTriangle size={11} className="shrink-0 text-amber-300" />
+        <AlertTriangle size={11} className="shrink-0 text-amber-700" />
       ) : (
-        <Icon size={11} className="shrink-0 text-brand-300/80" />
+        <Icon size={11} className="shrink-0 text-brand-600" />
       )}
       <span className="shrink-0">{tool.label || 'Used a tool'}</span>
       {tool.summary && (
-        <span className="hidden max-w-[190px] truncate text-slate-500 sm:inline">· {tool.summary}</span>
+        <span className="hidden max-w-[190px] truncate text-ink-500 sm:inline">· {tool.summary}</span>
       )}
     </span>
   )
@@ -92,9 +92,9 @@ function ToolBadge({ tool }) {
 function TypingDots() {
   return (
     <span className="inline-flex items-center gap-1">
-      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300 [animation-delay:-0.3s]" />
-      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300 [animation-delay:-0.15s]" />
-      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-300" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-600 [animation-delay:-0.3s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-600 [animation-delay:-0.15s]" />
+      <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-brand-600" />
     </span>
   )
 }
@@ -105,7 +105,7 @@ function LiveStatus({ tools }) {
   if (running) text = 'Working on it'
   else if (tools.length > 0) text = 'Writing your answer'
   return (
-    <div className="flex items-center gap-2 text-[12px] text-slate-500">
+    <div className="flex items-center gap-2 font-mono text-[10.5px] uppercase tracking-wider text-ink-500">
       <TypingDots />
       <span>{text}…</span>
     </div>
@@ -128,7 +128,7 @@ function AssistantMessage({ message }) {
 
   return (
     <div className="group flex animate-fade-in gap-3 sm:gap-3.5">
-      <div className="glow-orb mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
+      <div className="seal mt-0.5 h-8 w-8 -rotate-2">
         <Sparkles size={14} strokeWidth={2.2} />
       </div>
       <div className="min-w-0 flex-1 pt-0.5">
@@ -140,21 +140,21 @@ function AssistantMessage({ message }) {
           </div>
         )}
         <Markdown>{message.content}</Markdown>
-        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[10.5px] text-slate-600 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[10px] text-ink-500 transition-opacity sm:opacity-0 sm:group-hover:opacity-100">
           <span>{formatChatTime(message.created_at)}</span>
           {message.model_used && (
             <>
-              <span className="h-1 w-1 rounded-full bg-slate-700" />
+              <span className="h-1 w-1 rounded-full bg-ink-300" />
               <span className="max-w-[180px] truncate">{message.model_used}</span>
             </>
           )}
           <button
             type="button"
             onClick={handleCopy}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-slate-200"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-ink-500 transition-colors hover:bg-paper-200 hover:text-ink"
             aria-label="Copy reply"
           >
-            {copied ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+            {copied ? <Check size={11} className="text-emerald-700" /> : <Copy size={11} />}
             {copied ? 'Copied' : 'Copy'}
           </button>
         </div>
@@ -168,13 +168,13 @@ function SkeletonMessages() {
     <div className="space-y-7 py-2">
       {[0, 1, 2].map((index) => (
         <div key={index} className={cn('flex gap-3.5', index === 1 && 'justify-end')}>
-          {index !== 1 && <div className="shimmer h-8 w-8 shrink-0 rounded-xl" />}
+          {index !== 1 && <div className="shimmer h-8 w-8 shrink-0 rounded-lg" />}
           <div className={cn('space-y-2.5', index === 1 ? 'w-[55%]' : 'flex-1')}>
             <div
-              className={cn('shimmer h-3.5 rounded-full', index === 1 ? 'ml-auto w-full' : index === 2 ? 'w-[78%]' : 'w-[92%]')}
+              className={cn('shimmer h-3.5 rounded-md', index === 1 ? 'ml-auto w-full' : index === 2 ? 'w-[78%]' : 'w-[92%]')}
             />
-            <div className="shimmer h-3.5 w-[64%] rounded-full" />
-            {index !== 1 && <div className="shimmer h-3.5 w-[46%] rounded-full" />}
+            <div className="shimmer h-3.5 w-[64%] rounded-md" />
+            {index !== 1 && <div className="shimmer h-3.5 w-[46%] rounded-md" />}
           </div>
         </div>
       ))}
@@ -418,16 +418,16 @@ export default function ChatView({
       </div>
 
       {hasMessages && !loadingMessages && (
-        <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between px-4 pb-0 pt-3 text-[11px] text-slate-500 sm:px-6">
+        <div className="mx-auto flex w-full max-w-3xl shrink-0 items-center justify-between px-4 pb-0 pt-3 font-mono text-[10px] uppercase tracking-wider text-ink-500 sm:px-6">
           <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400/80" />
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
             Conversation saved locally
           </span>
           <button
             type="button"
             onClick={handleClearChat}
             disabled={streaming || clearing}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-slate-500 transition-colors hover:bg-white/[0.05] hover:text-slate-200 disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-ink-500 transition-colors hover:bg-paper-200 hover:text-ink disabled:opacity-40"
           >
             {clearing ? <Loader2 size={12} className="animate-spin" /> : <Trash2 size={12} />}
             Clear chat
@@ -442,25 +442,30 @@ export default function ChatView({
           ) : !hasMessages ? (
             <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
               <div className="relative mb-6">
-                <div className="glow-orb absolute inset-0 rounded-[24px] opacity-50 blur-2xl" />
-                <div className="glow-orb relative flex h-16 w-16 animate-floaty items-center justify-center rounded-[22px] text-white shadow-glow">
-                  <Sparkles size={28} strokeWidth={2.1} />
+                <div className="absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rotate-6 rounded-[18px] border-[1.5px] border-ink/25 bg-paper-200" />
+                <div className="seal relative h-16 w-16 -rotate-3 animate-floaty">
+                  <Sparkles size={27} strokeWidth={2.1} />
                 </div>
               </div>
-              <p className="text-[10.5px] font-semibold uppercase tracking-[0.24em] text-brand-300/75">
+              <p className="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.24em] text-brand-700">
+                <span className="h-px w-6 bg-brand-600" />
                 Your local AI tracker
+                <span className="h-px w-6 bg-brand-600" />
               </p>
-              <h2 className="mt-2.5 font-display text-[26px] font-semibold tracking-tight text-white sm:text-[32px]">
-                What are we watching next?
+              <h2 className="mt-3 font-display text-[32px] font-extrabold leading-[1.05] tracking-tight text-ink sm:text-[42px]">
+                What are we <span className="text-brand-600">watching</span> next?
               </h2>
-              <p className="mt-3 max-w-xl text-[13.5px] leading-relaxed text-slate-400">
+              <p className="mt-3.5 max-w-xl text-[13.5px] leading-relaxed text-ink-600">
                 Ask about your list, air dates or rankings, or just tell Tracker to update your progress in
                 plain English. It runs locally on{' '}
-                <span className="font-medium text-slate-200">{currentModel}</span>.
+                <span className="rounded-md border border-ink/15 bg-paper-200 px-1.5 py-0.5 font-mono text-[11.5px] font-medium text-ink-800">
+                  {currentModel}
+                </span>
+                .
               </p>
 
-              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {SUGGESTIONS.map((suggestion) => {
+              <div className="mt-8 grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
+                {SUGGESTIONS.map((suggestion, index) => {
                   const Icon = suggestion.icon
                   return (
                     <button
@@ -468,16 +473,19 @@ export default function ChatView({
                       type="button"
                       onClick={() => sendMessage(suggestion.prompt)}
                       disabled={streaming}
-                      className="group flex items-center gap-3 rounded-2xl border border-white/[0.065] bg-white/[0.028] px-3.5 py-3 text-left transition-all duration-150 hover:-translate-y-0.5 hover:border-brand-400/25 hover:bg-white/[0.055] disabled:pointer-events-none disabled:opacity-50"
+                      className="group relative flex items-center gap-3 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-3.5 py-3 text-left shadow-[3px_3px_0_0_rgba(23,19,13,0.1)] transition-all duration-150 hover:-translate-y-0.5 hover:border-ink hover:shadow-ink disabled:pointer-events-none disabled:opacity-50"
                     >
-                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.07] bg-white/[0.04] text-slate-300 transition-colors group-hover:border-brand-400/25 group-hover:bg-brand-500/15 group-hover:text-brand-200">
+                      <span className="font-mono text-[10px] font-semibold text-brand-600">
+                        {String(index + 1).padStart(2, '0')}
+                      </span>
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-paper-100 text-brand-600 transition-colors group-hover:border-brand-700 group-hover:bg-brand-500 group-hover:text-paper-50">
                         <Icon size={16} />
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] font-medium text-slate-100">
+                        <span className="block truncate text-[13px] font-semibold text-ink">
                           {suggestion.title}
                         </span>
-                        <span className="mt-0.5 block truncate text-[11.5px] text-slate-500">
+                        <span className="mt-0.5 block truncate text-[11.5px] text-ink-500">
                           {suggestion.desc}
                         </span>
                       </span>
@@ -485,8 +493,8 @@ export default function ChatView({
                   )
                 })}
               </div>
-              <p className="mt-6 text-[11px] text-slate-600">
-                Tool-powered: Tracker checks your SQLite list and AniList before answering factual questions.
+              <p className="mt-6 max-w-lg font-mono text-[10px] uppercase leading-relaxed tracking-wider text-ink-500">
+                Tool-powered · Tracker checks your SQLite list and AniList before answering factual questions.
               </p>
             </div>
           ) : (
@@ -494,7 +502,7 @@ export default function ChatView({
               {messages.map((message) =>
                 message.role === 'user' ? (
                   <div key={message.id} className="flex animate-fade-in justify-end">
-                    <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md border border-white/[0.06] bg-[#1c202c] px-4 py-3 text-[14.5px] leading-relaxed text-slate-100 shadow-sm sm:max-w-[80%]">
+                    <div className="max-w-[90%] whitespace-pre-wrap break-words rounded-xl rounded-br-sm border-[1.5px] border-ink bg-ink px-4 py-3 text-[14.5px] leading-relaxed text-paper-50 shadow-[3px_3px_0_0_rgba(23,19,13,0.16)] sm:max-w-[80%]">
                       {message.content}
                     </div>
                   </div>
@@ -505,7 +513,7 @@ export default function ChatView({
 
               {streaming && (
                 <div className="flex animate-fade-in gap-3 sm:gap-3.5">
-                  <div className="glow-orb mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
+                  <div className="seal mt-0.5 h-8 w-8 -rotate-2">
                     <Sparkles size={14} strokeWidth={2.2} />
                   </div>
                   <div className="min-w-0 flex-1 pt-0.5">
@@ -519,7 +527,7 @@ export default function ChatView({
                     {live.content ? (
                       <>
                         <Markdown>{live.content}</Markdown>
-                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-blink rounded-full bg-brand-300 align-text-bottom" />
+                        <span className="ml-0.5 inline-block h-4 w-[2px] animate-blink rounded-full bg-brand-600 align-text-bottom" />
                       </>
                     ) : (
                       <div className="pt-1">
@@ -539,13 +547,13 @@ export default function ChatView({
           {loadError && (
             <div
               role="alert"
-              className="mb-2.5 flex items-center justify-between gap-3 rounded-2xl border border-amber-400/20 bg-amber-400/[0.06] px-4 py-2.5 text-[12.5px] text-amber-100"
+              className="mb-2.5 flex items-center justify-between gap-3 rounded-xl border-[1.5px] border-dashed border-amber-700/50 bg-amber-100/70 px-4 py-2.5 text-[12.5px] text-amber-950"
             >
               <span>{loadError}</span>
               <button
                 type="button"
                 onClick={() => reloadMessages()}
-                className="shrink-0 rounded-lg border border-amber-300/20 bg-amber-300/10 px-2.5 py-1 text-[11px] font-medium hover:bg-amber-300/20"
+                className="shrink-0 rounded-lg border-[1.5px] border-amber-800/35 bg-paper-50 px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-wide hover:bg-amber-100"
               >
                 Retry
               </button>
@@ -555,14 +563,14 @@ export default function ChatView({
           {error && (
             <div
               role="alert"
-              className="mb-2.5 flex items-start gap-2.5 rounded-2xl border border-rose-400/25 bg-rose-500/[0.085] px-3.5 py-3 text-[12.5px] leading-relaxed text-rose-50"
+              className="mb-2.5 flex items-start gap-2.5 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-3 text-[12.5px] leading-relaxed text-rose-950"
             >
-              <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-700" />
               <div className="min-w-0 flex-1">{error}</div>
               <button
                 type="button"
                 onClick={() => setError(null)}
-                className="-mr-1 -mt-0.5 shrink-0 rounded-lg p-1 text-rose-300/70 transition-colors hover:bg-white/[0.07] hover:text-white"
+                className="-mr-1 -mt-0.5 shrink-0 rounded-lg p-1 text-rose-700/70 transition-colors hover:bg-rose-200/60 hover:text-rose-900"
                 aria-label="Dismiss error"
               >
                 <X size={14} />
@@ -570,7 +578,7 @@ export default function ChatView({
             </div>
           )}
 
-          <div className="rounded-[24px] border border-white/[0.095] bg-[#131620]/95 shadow-float backdrop-blur-xl transition-colors focus-within:border-brand-400/40">
+          <div className="rounded-2xl border-[1.5px] border-ink bg-paper-50 shadow-lift transition-all focus-within:border-brand-600 focus-within:shadow-ink-lg">
             <div className="flex items-end gap-1.5">
               <textarea
                 ref={textareaRef}
@@ -581,7 +589,7 @@ export default function ChatView({
                 placeholder="Message Tracker…"
                 aria-label="Message Tracker"
                 autoFocus
-                className="composer-textarea max-h-[168px] min-h-[50px] flex-1 resize-none bg-transparent px-4 pb-2 pt-3.5 text-[14.5px] leading-relaxed text-slate-100 placeholder:text-slate-500 sm:px-5"
+                className="composer-textarea max-h-[168px] min-h-[50px] flex-1 resize-none bg-transparent px-4 pb-2 pt-3.5 text-[14.5px] leading-relaxed text-ink placeholder:text-ink-500/70 sm:px-5"
               />
               <div className="p-2">
                 {streaming ? (
@@ -590,7 +598,7 @@ export default function ChatView({
                     onClick={stopGeneration}
                     aria-label="Stop generating"
                     title="Stop generating"
-                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-white text-ink-950 shadow-sm transition-all hover:bg-slate-200 active:scale-95"
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] border-ink bg-ink text-paper-50 shadow-ink transition-all hover:bg-ink-700 active:translate-x-px active:translate-y-px active:shadow-none"
                   >
                     <Square size={13} fill="currentColor" />
                   </button>
@@ -601,30 +609,30 @@ export default function ChatView({
                     disabled={!input.trim()}
                     aria-label="Send message"
                     title="Send message (Enter)"
-                    className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-brand-400 to-brand-600 text-white shadow-[0_8px_24px_-8px_rgba(139,124,246,0.95)] transition-all hover:from-brand-300 hover:to-brand-500 active:scale-95 disabled:cursor-not-allowed disabled:from-white/10 disabled:to-white/10 disabled:text-slate-600 disabled:shadow-none"
+                    className="flex h-10 w-10 items-center justify-center rounded-lg border-[1.5px] border-ink bg-brand-500 text-paper-50 shadow-ink transition-all hover:-translate-x-px hover:-translate-y-px hover:bg-brand-400 hover:shadow-ink-lg active:translate-x-px active:translate-y-px active:shadow-none disabled:cursor-not-allowed disabled:border-ink/20 disabled:bg-paper-200 disabled:text-ink-400 disabled:shadow-none"
                   >
                     <Send size={16} />
                   </button>
                 )}
               </div>
             </div>
-            <div className="flex items-center justify-between gap-3 px-4 pb-2.5 text-[10.5px] text-slate-600 sm:px-5">
+            <div className="flex items-center justify-between gap-3 border-t border-ink/10 px-4 pb-2.5 pt-2 font-mono text-[10px] text-ink-500 sm:px-5">
               <button
                 type="button"
                 onClick={onOpenSettings}
-                className="inline-flex min-w-0 items-center gap-1.5 truncate transition-colors hover:text-slate-400"
+                className="inline-flex min-w-0 items-center gap-1.5 truncate transition-colors hover:text-brand-700"
                 title="Engine settings"
               >
                 <Cpu size={11} className="shrink-0" />
                 <span className="truncate">{currentModel}</span>
                 {settings?.num_ctx && (
-                  <span className="shrink-0 text-slate-700">· {Math.round(settings.num_ctx / 1024)}K ctx</span>
+                  <span className="shrink-0 text-ink-400">· {Math.round(settings.num_ctx / 1024)}K ctx</span>
                 )}
               </button>
               <span className="hidden shrink-0 sm:inline">Enter to send · Shift+Enter for a new line</span>
             </div>
           </div>
-          <p className="mt-2 hidden text-center text-[10.5px] text-slate-600 sm:block">
+          <p className="mt-2 hidden text-center font-mono text-[9.5px] uppercase tracking-wider text-ink-500 sm:block">
             Local models can make mistakes — Tracker verifies list and AniList facts with tools first.
           </p>
         </div>

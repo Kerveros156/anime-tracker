@@ -52,11 +52,9 @@ function ModelCard({
   return (
     <div
       className={cn(
-        'flex flex-col rounded-2xl border p-4 transition-colors',
-        recommended
-          ? 'border-brand-400/35 bg-brand-500/[0.07]'
-          : 'border-white/[0.07] bg-white/[0.022]',
-        isPulling && 'border-brand-400/50 bg-brand-500/[0.09]',
+        'flex flex-col rounded-2xl border-[1.5px] bg-paper-50 p-4 shadow-card transition-colors',
+        recommended ? 'border-brand-600 shadow-[4px_4px_0_0_rgba(207,69,43,0.3)]' : 'border-ink/20',
+        isPulling && 'border-brand-600 bg-brand-50',
       )}
     >
       <div className="flex items-start justify-between gap-2">
@@ -64,40 +62,49 @@ function ModelCard({
           <div className="flex flex-wrap items-center gap-1.5">
             <span
               className={cn(
-                'inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide',
-                entry.id === 'small' && 'border-sky-400/25 bg-sky-400/10 text-sky-200',
-                entry.id === 'medium' && 'border-brand-400/30 bg-brand-500/15 text-brand-100',
-                entry.id === 'large' && 'border-fuchsia-400/25 bg-fuchsia-400/10 text-fuchsia-200',
+                'inline-flex items-center rounded-md border-[1.5px] px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider',
+                entry.id === 'small' && 'border-sky-700/30 bg-sky-500/10 text-sky-800',
+                entry.id === 'medium' && 'border-brand-600/40 bg-brand-500/10 text-brand-800',
+                entry.id === 'large' && 'border-indigo-700/30 bg-indigo-500/10 text-indigo-800',
               )}
             >
               {entry.tier}
             </span>
             {recommended && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+              <span className="inline-flex items-center gap-1 rounded-md border-[1.5px] border-emerald-700/35 bg-emerald-600/10 px-2 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-emerald-800">
                 <Sparkles size={10} />
                 Recommended
               </span>
             )}
           </div>
-          <h3 className="mt-2 font-display text-[15px] font-semibold tracking-tight text-white">{entry.name}</h3>
-          <p className="mt-0.5 text-[11.5px] font-medium text-brand-200/90">{entry.tagline}</p>
+          <h3 className="mt-2.5 font-display text-[17px] font-extrabold leading-tight tracking-tight text-ink">
+            {entry.name}
+          </h3>
+          <p className="mt-0.5 text-[11.5px] font-semibold text-brand-700">{entry.tagline}</p>
         </div>
-        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.035] text-brand-200">
+        <span
+          className={cn(
+            'flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border-[1.5px]',
+            recommended
+              ? 'border-ink bg-brand-500 text-paper-50 shadow-seal'
+              : 'border-ink/20 bg-paper-100 text-brand-700',
+          )}
+        >
           <Cpu size={16} />
         </span>
       </div>
 
-      <p className="mt-3 flex-1 text-[12px] leading-relaxed text-slate-400">{entry.description}</p>
+      <p className="mt-3 flex-1 text-[12px] leading-relaxed text-ink-600">{entry.description}</p>
 
-      <div className="mt-3.5 space-y-1.5 text-[11px] text-slate-500">
+      <div className="mt-3.5 space-y-1.5 border-t border-dashed border-ink/15 pt-3 font-mono text-[10px] text-ink-500">
         <div className="flex items-center gap-1.5">
-          <HardDrive size={12} className="shrink-0 text-slate-500" />
+          <HardDrive size={12} className="shrink-0 text-ink-500" />
           <span>
-            <span className="font-medium text-slate-300">{sizeText}</span> download · {entry.model}
+            <span className="font-semibold text-ink-800">{sizeText}</span> download · {entry.model}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-600" />
+          <span className="h-1.5 w-1.5 shrink-0 rounded-sm bg-brand-500" />
           <span>Best with {entry.requirements}</span>
         </div>
       </div>
@@ -106,27 +113,27 @@ function ModelCard({
         {isPulling ? (
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2 text-[11px]">
-              <span className="truncate font-medium text-brand-100">
+              <span className="truncate font-semibold text-brand-800">
                 {pulling.status || 'Downloading…'}
               </span>
-              <span className="shrink-0 tabular-nums text-slate-400">
+              <span className="shrink-0 font-mono tabular-nums text-ink-600">
                 {typeof pulling.percent === 'number' ? `${percent.toFixed(0)}%` : ''}
               </span>
             </div>
-            <div className="h-2 overflow-hidden rounded-full bg-white/[0.07]">
+            <div className="h-2.5 overflow-hidden rounded-md border-[1.5px] border-ink/25 bg-paper-100 p-[1.5px]">
               <div
-                className="h-full rounded-full bg-gradient-to-r from-brand-400 to-fuchsia-400 transition-[width] duration-300"
+                className="h-full rounded-sm bg-brand-500 transition-[width] duration-300"
                 style={{ width: `${percent}%` }}
               />
             </div>
-            <div className="flex items-center justify-between gap-2 text-[10.5px] text-slate-500">
+            <div className="flex items-center justify-between gap-2 font-mono text-[10px] text-ink-500">
               <span className="tabular-nums">
                 {formatGB(pulling.completed)} / {formatGB(pulling.total || Math.round(Number(entry.size_gb || 0) * GIB))}
               </span>
               <button
                 type="button"
                 onClick={onCancel}
-                className="rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-slate-200"
+                className="rounded-md px-1.5 py-0.5 font-semibold text-ink-500 transition-colors hover:bg-paper-200 hover:text-ink"
               >
                 Cancel
               </button>
@@ -138,9 +145,9 @@ function ModelCard({
             onClick={() => onUse(entry)}
             disabled={isActive || anyBusy || Boolean(usingModel)}
             className={cn(
-              'flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[12px] font-medium transition-all',
+              'flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[12px] font-semibold transition-all',
               isActive
-                ? 'cursor-default border border-emerald-400/20 bg-emerald-400/[0.08] text-emerald-200'
+                ? 'cursor-default border-[1.5px] border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
                 : 'btn-primary',
             )}
           >
@@ -163,7 +170,7 @@ function ModelCard({
             type="button"
             onClick={() => onInstall(entry)}
             disabled={anyBusy || Boolean(pulling)}
-            className="btn-soft flex h-9 w-full items-center justify-center gap-1.5 rounded-xl text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn-soft flex h-9 w-full items-center justify-center gap-1.5 text-[12px]"
           >
             {anyBusy && !isPulling ? (
               <Loader2 size={13} className="animate-spin" />
@@ -177,9 +184,9 @@ function ModelCard({
         {showError && (
           <div
             role="alert"
-            className="mt-2.5 flex items-start gap-1.5 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-2.5 py-2 text-[11px] leading-relaxed text-rose-100"
+            className="mt-2.5 flex items-start gap-1.5 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-2.5 py-2 text-[11px] leading-relaxed text-rose-950"
           >
-            <AlertCircle size={13} className="mt-0.5 shrink-0 text-rose-300" />
+            <AlertCircle size={13} className="mt-0.5 shrink-0 text-rose-700" />
             <span>{pullError.message}</span>
           </div>
         )}
@@ -404,7 +411,7 @@ export default function ModelPickerModal({
 
   return (
     <div
-      className="fixed inset-0 z-[85] flex items-end justify-center overflow-y-auto bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      className="fixed inset-0 z-[85] flex items-end justify-center overflow-y-auto bg-ink-950/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget || pulling) return
         if (onboarding) onSkip?.()
@@ -417,27 +424,27 @@ export default function ModelPickerModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="model-picker-title"
-        className="relative my-0 w-full max-w-3xl animate-fade-up rounded-t-3xl border border-white/[0.1] bg-[#10131b] shadow-float outline-none sm:my-auto sm:rounded-3xl"
+        className="relative my-0 w-full max-w-3xl animate-fade-up rounded-t-2xl border-2 border-ink bg-paper-50 shadow-float outline-none sm:my-auto sm:rounded-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-3 border-b-[1.5px] border-ink/10 px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             {onboarding ? (
-              <span className="glow-orb flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-glow">
-                <Sparkles size={18} strokeWidth={2.2} />
+              <span className="seal h-11 w-11 -rotate-2">
+                <Sparkles size={19} strokeWidth={2.2} />
               </span>
             ) : (
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] text-brand-200">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border-[1.5px] border-ink bg-ink text-paper-50 shadow-seal">
                 <Cpu size={18} />
               </span>
             )}
             <div className="min-w-0">
               <h2
                 id="model-picker-title"
-                className="font-display text-[17px] font-semibold tracking-tight text-white"
+                className="font-display text-[20px] font-extrabold tracking-tight text-ink"
               >
                 {onboarding ? 'Welcome to Anime Tracker' : 'AI models'}
               </h2>
-              <p className="mt-0.5 text-[12px] leading-relaxed text-slate-500">
+              <p className="mt-0.5 text-[12px] leading-relaxed text-ink-500">
                 {onboarding
                   ? 'Pick an AI model for chat and recommendations. It runs 100% locally on this PC.'
                   : 'Install or switch the local Ollama model. One click — no terminal needed.'}
@@ -457,16 +464,16 @@ export default function ModelPickerModal({
 
         <div className="max-h-[calc(100vh-150px)] space-y-4 overflow-y-auto p-5 sm:max-h-[calc(100vh-190px)] sm:p-6">
           {!catalog ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-white/[0.07] bg-white/[0.022] px-4 py-12 text-center">
-              <Loader2 size={22} className="animate-spin text-brand-300" />
-              <div className="text-[13px] font-medium text-slate-200">Checking your local AI engine…</div>
+            <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-4 py-12 text-center">
+              <Loader2 size={22} className="animate-spin text-brand-600" />
+              <div className="font-display text-[14px] font-bold text-ink">Checking your local AI engine…</div>
             </div>
           ) : (
             <>
               {hardware?.detected && (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border border-white/[0.06] bg-black/15 px-3.5 py-2.5 text-[11.5px] text-slate-400">
-                  <span className="inline-flex items-center gap-1.5 text-slate-300">
-                    <Cpu size={12} className="text-brand-300" />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-xl border-[1.5px] border-ink/15 bg-paper-100 px-3.5 py-2.5 font-mono text-[10.5px] text-ink-600">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-ink-800">
+                    <Cpu size={12} className="text-brand-600" />
                     {hardware.gpu_name ? (
                       <span className="max-w-[240px] truncate" title={hardware.gpu_name}>
                         {hardware.gpu_name}
@@ -478,7 +485,7 @@ export default function ModelPickerModal({
                   {hardware.vram_gb ? <span>{hardware.vram_gb} GB VRAM</span> : null}
                   {hardware.ram_gb ? <span>{hardware.ram_gb} GB RAM</span> : null}
                   {recommendedName && (
-                    <span className="ml-auto rounded-full border border-emerald-400/20 bg-emerald-400/[0.08] px-2 py-0.5 text-[10.5px] font-medium text-emerald-200">
+                    <span className="ml-auto rounded-md border-[1.5px] border-emerald-700/30 bg-emerald-600/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
                       Recommended for you: {recommendedName}
                     </span>
                   )}
@@ -486,18 +493,18 @@ export default function ModelPickerModal({
               )}
 
               {!online ? (
-                <div className="rounded-2xl border border-amber-400/20 bg-amber-400/[0.05] p-5">
-                  <div className="flex items-center gap-2.5 text-[13.5px] font-medium text-amber-100">
+                <div className="rounded-2xl border-[1.5px] border-amber-700/40 bg-amber-100/60 p-5">
+                  <div className="flex items-center gap-2.5 font-display text-[15px] font-bold text-amber-950">
                     {startingOllama || !offlineSlow ? (
-                      <Loader2 size={16} className="animate-spin text-amber-300" />
+                      <Loader2 size={16} className="animate-spin text-amber-700" />
                     ) : (
-                      <AlertCircle size={16} className="text-amber-300" />
+                      <AlertCircle size={16} className="text-amber-700" />
                     )}
                     {startingOllama || !offlineSlow
                       ? 'Starting the local AI engine…'
                       : 'The local AI engine (Ollama) is not responding'}
                   </div>
-                  <p className="mt-2 text-[12px] leading-relaxed text-slate-400">
+                  <p className="mt-2 text-[12px] leading-relaxed text-amber-950/80">
                     {startingOllama || !offlineSlow
                       ? 'This usually takes just a few seconds. Hold tight — the model choices will appear as soon as Ollama is ready.'
                       : catalog.ollama_error ||
@@ -530,7 +537,7 @@ export default function ModelPickerModal({
                     </div>
                   )}
                   {onboarding && (
-                    <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                    <p className="mt-3 text-[11px] leading-relaxed text-amber-950/70">
                       You can also skip this for now — your ranked list, Status and AniList search work without AI.
                     </p>
                   )}
@@ -555,7 +562,7 @@ export default function ModelPickerModal({
                       />
                     ))}
                   </div>
-                  <p className="text-[11px] leading-relaxed text-slate-600">
+                  <p className="text-[11px] leading-relaxed text-ink-500">
                     {pulling
                       ? 'Keep Anime Tracker open while the model downloads. You can cancel and install it later — already-downloaded layers are kept.'
                       : 'Models are stored locally by Ollama. Anything you install is available offline afterwards, and you can switch models at any time from the model menu.'}
@@ -566,9 +573,9 @@ export default function ModelPickerModal({
           )}
         </div>
 
-        <div className="flex flex-col-reverse items-stretch gap-2 border-t border-white/[0.06] bg-white/[0.018] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <span className="inline-flex items-center justify-center gap-1.5 text-[11px] text-slate-500 sm:justify-start">
-            <CheckCircle2 size={12} className="text-emerald-400/70" />
+        <div className="flex flex-col-reverse items-stretch gap-2 rounded-b-2xl border-t-[1.5px] border-ink/10 bg-paper-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+          <span className="inline-flex items-center justify-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-500 sm:justify-start">
+            <CheckCircle2 size={12} className="text-emerald-700" />
             Private by design · nothing is uploaded
           </span>
           {onboarding ? (

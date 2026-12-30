@@ -17,14 +17,16 @@ export const NAV_ITEMS = [
 
 function Brand() {
   return (
-    <div className="flex items-center gap-3 px-1.5">
-      <div className="glow-orb flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white shadow-glow">
-        <Sparkles size={19} strokeWidth={2.2} />
+    <div className="flex items-center gap-3">
+      <div className="seal h-11 w-11 -rotate-2 text-[13px] tracking-tight">
+        <Sparkles size={18} strokeWidth={2.2} />
       </div>
       <div className="min-w-0">
-        <div className="font-display text-[15px] font-semibold tracking-tight text-white">Anime Tracker</div>
-        <div className="mt-0.5 text-[9.5px] font-semibold uppercase tracking-[0.22em] text-brand-300/70">
-          Local · Private AI
+        <div className="font-display text-[18px] font-bold leading-none tracking-tight text-paper-50">
+          Anime Tracker
+        </div>
+        <div className="mt-1.5 font-mono text-[9px] font-medium uppercase tracking-[0.2em] text-brand-300">
+          Local ledger · AI
         </div>
       </div>
     </div>
@@ -33,18 +35,26 @@ function Brand() {
 
 export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
   return (
-    <aside className="relative hidden h-full w-[244px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0b0d13] lg:flex">
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-64 bg-[radial-gradient(260px_180px_at_20%_0%,rgba(139,124,246,0.12),transparent_70%)]" />
+    <aside className="relative hidden h-full w-[248px] shrink-0 flex-col border-r-2 border-ink bg-night lg:flex">
+      <div
+        className="pointer-events-none absolute inset-0 opacity-70"
+        style={{
+          backgroundImage:
+            'radial-gradient(circle at 1px 1px, rgba(244,239,227,0.08) 1px, transparent 0)',
+          backgroundSize: '16px 16px',
+        }}
+      />
       <div className="relative px-5 pb-5 pt-6">
         <Brand />
       </div>
 
       <div className="relative flex-1 overflow-y-auto px-4">
-        <div className="mb-2.5 px-2.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-600">
-          Workspace
+        <div className="mb-2.5 flex items-center gap-2 px-1 font-mono text-[9.5px] font-semibold uppercase tracking-[0.22em] text-paper-300/60">
+          <span>Contents</span>
+          <span className="h-px flex-1 bg-paper-300/20" />
         </div>
-        <nav className="space-y-1" aria-label="Main navigation">
-          {NAV_ITEMS.map((item) => {
+        <nav className="space-y-1.5" aria-label="Main navigation">
+          {NAV_ITEMS.map((item, index) => {
             const Icon = item.icon
             const active = tab === item.id
             const count = item.countKey ? stats?.[item.countKey] : null
@@ -55,29 +65,34 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
                 onClick={() => onNavigate(item.id)}
                 aria-current={active ? 'page' : undefined}
                 className={cn(
-                  'group relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-[13.5px] transition-all duration-150',
+                  'group relative flex w-full items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2.5 text-left text-[13.5px] transition-all duration-150',
                   active
-                    ? 'bg-white/[0.075] font-medium text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.055)]'
-                    : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200',
+                    ? 'border-ink bg-paper-50 font-semibold text-ink shadow-[3px_3px_0_0_#cf452b]'
+                    : 'border-transparent text-paper-200/75 hover:border-paper-200/15 hover:bg-paper/[0.06] hover:text-paper-50',
                 )}
               >
-                {active && (
-                  <span className="absolute -left-4 top-1/2 h-6 w-[3px] -translate-y-1/2 rounded-r-full bg-gradient-to-b from-brand-300 to-brand-500 shadow-[0_0_14px_rgba(139,124,246,0.8)]" />
-                )}
+                <span
+                  className={cn(
+                    'w-4 shrink-0 font-mono text-[9.5px] font-semibold tabular-nums',
+                    active ? 'text-brand-600' : 'text-paper-300/40',
+                  )}
+                >
+                  {String(index + 1).padStart(2, '0')}
+                </span>
                 <Icon
-                  size={18}
-                  strokeWidth={active ? 2.1 : 1.8}
+                  size={17}
+                  strokeWidth={active ? 2.2 : 1.8}
                   className={cn(
                     'shrink-0 transition-colors',
-                    active ? 'text-brand-300' : 'text-slate-500 group-hover:text-slate-300',
+                    active ? 'text-brand-600' : 'text-paper-300/60 group-hover:text-paper-100',
                   )}
                 />
                 <span className="flex-1">{item.label}</span>
                 {count != null && count > 0 && (
                   <span
                     className={cn(
-                      'min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-[10.5px] font-semibold tabular-nums',
-                      active ? 'bg-brand-400/20 text-brand-200' : 'bg-white/[0.055] text-slate-500',
+                      'min-w-[22px] rounded-md px-1.5 py-0.5 text-center font-mono text-[10px] font-semibold tabular-nums',
+                      active ? 'bg-ink text-paper-50' : 'bg-paper/10 text-paper-200',
                     )}
                   >
                     {count}
@@ -90,12 +105,12 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
       </div>
 
       <div className="relative space-y-3 p-4">
-        <div className="rounded-2xl border border-white/[0.06] bg-white/[0.025] p-3.5">
-          <div className="flex items-center gap-2 text-[12px] font-medium text-slate-300">
-            <ShieldCheck size={15} className="text-emerald-400" />
+        <div className="rounded-xl border border-dashed border-paper-300/25 bg-paper/[0.035] p-3.5">
+          <div className="flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-paper-100">
+            <ShieldCheck size={14} className="text-emerald-300" />
             100% local &amp; private
           </div>
-          <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-500">
+          <p className="mt-2 text-[11.5px] leading-relaxed text-paper-300/70">
             Your list, notes and chats live in one local SQLite file. No accounts, no API keys.
           </p>
         </div>
@@ -103,9 +118,9 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
         <button
           type="button"
           onClick={onOpenSettings}
-          className="group flex w-full items-center gap-3 rounded-xl border border-white/[0.07] bg-white/[0.03] px-3 py-2.5 text-[13px] font-medium text-slate-300 transition-all hover:border-white/[0.12] hover:bg-white/[0.06] hover:text-white"
+          className="group flex w-full items-center gap-3 rounded-xl border-[1.5px] border-paper-200/25 bg-transparent px-3 py-2.5 text-[13px] font-medium text-paper-100 transition-all hover:border-paper-50 hover:bg-paper-50 hover:text-ink"
         >
-          <Settings2 size={17} className="text-slate-500 transition-colors group-hover:text-brand-300" />
+          <Settings2 size={17} className="text-paper-300/70 transition-colors group-hover:text-brand-600" />
           Settings &amp; Sync
         </button>
       </div>
@@ -116,7 +131,7 @@ export function Sidebar({ tab, onNavigate, stats, onOpenSettings }) {
 export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
   return (
     <nav
-      className="relative z-40 flex shrink-0 items-stretch justify-around border-t border-white/[0.08] bg-[#0b0d13]/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl lg:hidden"
+      className="relative z-40 flex shrink-0 items-stretch justify-around border-t-2 border-ink bg-night px-1 pb-[env(safe-area-inset-bottom)] lg:hidden"
       aria-label="Mobile navigation"
     >
       {NAV_ITEMS.map((item) => {
@@ -131,13 +146,16 @@ export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
             aria-current={active ? 'page' : undefined}
             className={cn(
               'relative flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium transition-colors',
-              active ? 'text-brand-200' : 'text-slate-500 hover:text-slate-300',
+              active ? 'text-brand-300' : 'text-paper-300/65 hover:text-paper-100',
             )}
           >
+            {active && (
+              <span className="absolute inset-x-4 top-0 h-[3px] rounded-b-sm bg-brand-500" />
+            )}
             <span className="relative">
               <Icon size={19} strokeWidth={active ? 2.2 : 1.8} />
               {count > 0 && item.id === 'status' && (
-                <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-brand-500 px-1 text-[9px] font-bold text-white">
+                <span className="absolute -right-2.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-md bg-brand-500 px-1 font-mono text-[9px] font-bold text-paper-50">
                   {count > 99 ? '99+' : count}
                 </span>
               )}
@@ -149,7 +167,7 @@ export function MobileNav({ tab, onNavigate, onOpenSettings, stats }) {
       <button
         type="button"
         onClick={onOpenSettings}
-        className="flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium text-slate-500 transition-colors hover:text-slate-300"
+        className="flex min-w-0 flex-1 flex-col items-center gap-1 px-1 py-2.5 text-[9.5px] font-medium text-paper-300/65 transition-colors hover:text-paper-100"
       >
         <Settings2 size={19} strokeWidth={1.8} />
         <span className="truncate">Settings</span>

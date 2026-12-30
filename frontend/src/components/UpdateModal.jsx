@@ -129,7 +129,7 @@ export default function UpdateModal({ open, info, health, onClose }) {
 
   return (
     <div
-      className="fixed inset-0 z-[86] flex items-end justify-center overflow-y-auto bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-6"
+      className="fixed inset-0 z-[86] flex items-end justify-center overflow-y-auto bg-ink-950/70 p-0 backdrop-blur-sm sm:items-center sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose?.()
       }}
@@ -140,18 +140,18 @@ export default function UpdateModal({ open, info, health, onClose }) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="update-title"
-        className="relative my-0 w-full max-w-xl animate-fade-up rounded-t-3xl border border-white/[0.1] bg-[#10131b] shadow-float outline-none sm:my-auto sm:rounded-3xl"
+        className="relative my-0 w-full max-w-xl animate-fade-up rounded-t-2xl border-2 border-ink bg-paper-50 shadow-float outline-none sm:my-auto sm:rounded-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-white/[0.06] px-5 py-4 sm:px-6">
+        <div className="flex items-start justify-between gap-3 border-b-[1.5px] border-ink/10 px-5 py-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-brand-400/30 bg-brand-500/15 text-brand-100">
-              <ArrowUpCircle size={19} />
+            <span className="seal h-10 w-10 -rotate-2">
+              <ArrowUpCircle size={18} />
             </span>
             <div className="min-w-0">
-              <h2 id="update-title" className="font-display text-[16px] font-semibold tracking-tight text-white">
+              <h2 id="update-title" className="font-display text-[18px] font-extrabold tracking-tight text-ink">
                 Update available · v{latest}
               </h2>
-              <p className="mt-0.5 text-[11.5px] text-slate-500">
+              <p className="mt-0.5 text-[11.5px] text-ink-500">
                 You have v{current}. Your list, ranks, notes and settings are kept during updates.
               </p>
             </div>
@@ -169,24 +169,24 @@ export default function UpdateModal({ open, info, health, onClose }) {
 
         <div className="max-h-[calc(100vh-190px)] space-y-4 overflow-y-auto p-5 sm:p-6">
           <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium text-slate-200">What&apos;s new</span>
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="eyebrow">What&apos;s new</span>
               {info.published_at && (
-                <span className="text-[10.5px] text-slate-500">
+                <span className="font-mono text-[10px] text-ink-500">
                   Released {new Date(info.published_at).toLocaleDateString()}
                 </span>
               )}
             </div>
-            <div className="max-h-56 overflow-y-auto rounded-2xl border border-white/[0.06] bg-black/20 px-4 py-3">
-              <Markdown className="text-[12.5px] leading-relaxed text-slate-300">{notes}</Markdown>
+            <div className="max-h-56 overflow-y-auto rounded-xl border-[1.5px] border-ink/15 bg-paper-100 px-4 py-3">
+              <Markdown className="text-[12.5px] leading-relaxed text-ink-700">{notes}</Markdown>
             </div>
           </div>
 
           {phase === 'idle' && (
             <>
               {canSelfUpdate ? (
-                <div className="flex items-start gap-2 rounded-xl border border-white/[0.055] bg-white/[0.02] px-3.5 py-2.5 text-[11px] leading-relaxed text-slate-400">
-                  <ShieldCheck size={14} className="mt-0.5 shrink-0 text-emerald-400/80" />
+                <div className="flex items-start gap-2.5 rounded-xl border border-ink/15 bg-paper-100 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-ink-600">
+                  <ShieldCheck size={15} className="mt-0.5 shrink-0 text-emerald-700" />
                   <span>
                     Anime Tracker downloads the new installer
                     {info.asset_size ? ` (${formatMB(info.asset_size)})` : ''}, verifies its SHA-256 checksum, then
@@ -194,8 +194,8 @@ export default function UpdateModal({ open, info, health, onClose }) {
                   </span>
                 </div>
               ) : (
-                <div className="flex items-start gap-2 rounded-xl border border-amber-400/20 bg-amber-400/[0.05] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-amber-100/90">
-                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-300" />
+                <div className="flex items-start gap-2.5 rounded-xl border-[1.5px] border-amber-700/35 bg-amber-100/70 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-amber-950">
+                  <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-700" />
                   <span>
                     One-click updates are available in the installed desktop app. You&apos;re currently running a
                     development copy — download the installer from the GitHub release page instead.
@@ -205,9 +205,9 @@ export default function UpdateModal({ open, info, health, onClose }) {
               {error && (
                 <div
                   role="alert"
-                  className="flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+                  className="flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
                 >
-                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                   {error}
                 </div>
               )}
@@ -215,23 +215,23 @@ export default function UpdateModal({ open, info, health, onClose }) {
           )}
 
           {phase === 'installing' && (
-            <div className="rounded-2xl border border-brand-400/25 bg-brand-500/[0.07] p-4">
+            <div className="rounded-xl border-[1.5px] border-brand-600/40 bg-brand-50 p-4">
               <div className="flex items-center justify-between gap-3">
-                <span className="flex min-w-0 items-center gap-2 text-[12.5px] font-medium text-brand-50">
-                  <Download size={14} className="shrink-0 text-brand-200" />
+                <span className="flex min-w-0 items-center gap-2 text-[12.5px] font-semibold text-brand-900">
+                  <Download size={14} className="shrink-0 text-brand-600" />
                   <span className="truncate">{progress.status || 'Downloading update…'}</span>
                 </span>
-                <span className="shrink-0 font-mono text-[12.5px] font-semibold tabular-nums text-brand-100">
+                <span className="shrink-0 font-mono text-[12.5px] font-bold tabular-nums text-brand-800">
                   {percent.toFixed(0)}%
                 </span>
               </div>
-              <div className="mt-3 h-2.5 overflow-hidden rounded-full bg-white/[0.08]">
+              <div className="mt-3 h-3 overflow-hidden rounded-md border-[1.5px] border-ink/25 bg-paper-100 p-[2px]">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-brand-400 to-fuchsia-400 transition-[width] duration-300"
+                  className="h-full rounded-sm bg-brand-500 transition-[width] duration-300"
                   style={{ width: `${percent}%` }}
                 />
               </div>
-              <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-slate-500">
+              <div className="mt-2 flex items-center justify-between gap-2 font-mono text-[10px] text-ink-500">
                 <span className="tabular-nums">
                   {formatMB(progress.completed)}
                   {progress.total ? ` / ${formatMB(progress.total)}` : ''}
@@ -242,13 +242,13 @@ export default function UpdateModal({ open, info, health, onClose }) {
           )}
 
           {phase === 'restarting' && (
-            <div className="flex items-start gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-400/[0.07] p-4">
-              <Loader2 size={18} className="mt-0.5 shrink-0 animate-spin text-emerald-300" />
+            <div className="flex items-start gap-3 rounded-xl border-[1.5px] border-emerald-700/30 bg-emerald-600/10 p-4">
+              <Loader2 size={18} className="mt-0.5 shrink-0 animate-spin text-emerald-700" />
               <div>
-                <div className="text-[13px] font-medium text-emerald-100">
+                <div className="text-[13px] font-semibold text-emerald-900">
                   Restarting to finish installing v{latest}…
                 </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-100/70">
+                <p className="mt-1 text-[11.5px] leading-relaxed text-emerald-800">
                   Anime Tracker will close, install the update silently, and reopen on its own. Don&apos;t close it
                   manually.
                 </p>
@@ -259,27 +259,27 @@ export default function UpdateModal({ open, info, health, onClose }) {
           {phase === 'error' && error && (
             <div
               role="alert"
-              className="flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-100"
+              className="flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
             >
-              <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+              <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
               {error}
             </div>
           )}
 
           {phase === 'done' && (
-            <div className="flex items-start gap-2 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.07] px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-100">
-              <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-300" />
+            <div className="flex items-start gap-2 rounded-xl border-[1.5px] border-emerald-700/30 bg-emerald-600/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-emerald-900">
+              <CheckCircle2 size={14} className="mt-0.5 shrink-0 text-emerald-700" />
               The update is ready. Anime Tracker will restart shortly.
             </div>
           )}
         </div>
 
-        <div className="flex flex-col-reverse gap-2 border-t border-white/[0.06] bg-white/[0.018] px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
+        <div className="flex flex-col-reverse gap-2 rounded-b-2xl border-t-[1.5px] border-ink/10 bg-paper-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <a
             href={info.html_url || 'https://github.com/Kerveros156/anime-tracker/releases/latest'}
             target="_blank"
             rel="noreferrer"
-            className="inline-flex items-center justify-center gap-1.5 text-[11.5px] text-slate-400 transition-colors hover:text-slate-200"
+            className="inline-flex items-center justify-center gap-1.5 text-[11.5px] font-medium text-ink-600 underline decoration-ink/25 underline-offset-2 transition-colors hover:text-brand-700"
           >
             <ExternalLink size={12} />
             View release on GitHub

@@ -131,7 +131,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
 
   return (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-black/70 p-3 backdrop-blur-sm sm:p-6"
+      className="fixed inset-0 z-[70] flex items-center justify-center overflow-y-auto bg-ink-950/65 p-3 backdrop-blur-sm sm:p-6"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !saving && !deleting) onClose()
       }}
@@ -142,13 +142,13 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
         role="dialog"
         aria-modal="true"
         aria-labelledby="entry-modal-title"
-        className="relative my-auto w-full max-w-2xl animate-scale-in rounded-3xl border border-white/[0.1] bg-[#10131b] shadow-float outline-none"
+        className="relative my-auto w-full max-w-2xl animate-scale-in rounded-2xl border-2 border-ink bg-paper-50 shadow-float outline-none"
       >
         <button
           type="button"
           onClick={onClose}
           disabled={saving || deleting}
-          className="absolute right-4 top-4 z-10 flex h-9 w-9 items-center justify-center rounded-xl border border-white/[0.08] bg-black/30 text-slate-300 backdrop-blur transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-40"
+          className="icon-btn absolute right-4 top-4 z-10"
           aria-label="Close details"
         >
           <X size={17} />
@@ -161,10 +161,10 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 src={entry.cover_image}
                 alt={entry.title}
                 mediaType={entry.media_type}
-                className="aspect-[2/3] w-full rounded-2xl border border-white/[0.08] shadow-card"
+                className="aspect-[2/3] w-full rounded-xl border-2 border-ink shadow-lift"
                 iconSize={28}
               />
-              <div className="absolute -left-2 -top-2 flex h-9 min-w-9 items-center justify-center rounded-xl border border-brand-400/30 bg-[#171326] px-2 font-display text-sm font-bold text-brand-200 shadow-lg">
+              <div className="absolute -left-2 -top-2 flex h-9 min-w-9 items-center justify-center rounded-lg border-2 border-ink bg-brand-500 px-2 font-display text-sm font-extrabold text-paper-50 shadow-seal">
                 #{entry.rank_position ?? '–'}
               </div>
             </div>
@@ -174,35 +174,35 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 <span className={cn('chip', mediaClass(entry.media_type))}>{mediaLabel(entry.media_type)}</span>
                 <span className={cn('chip', statusClass(entry.status))}>{statusLabel(entry.status)}</span>
                 {entry.user_completed && (
-                  <span className="chip border border-emerald-400/20 bg-emerald-400/10 text-emerald-300">
+                  <span className="chip border border-emerald-700/25 bg-emerald-600/10 text-emerald-800">
                     <Check size={10} /> Completed
                   </span>
                 )}
               </div>
               <h2
                 id="entry-modal-title"
-                className="mt-2.5 font-display text-[22px] font-semibold leading-tight tracking-tight text-white sm:text-2xl"
+                className="mt-2.5 font-display text-[23px] font-extrabold leading-tight tracking-tight text-ink sm:text-[26px]"
               >
                 {entry.title}
               </h2>
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-slate-400">
-                <span className="font-medium text-slate-300">{progressLabel(entry)}</span>
-                <span>·</span>
+              <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-600">
+                <span className="font-semibold text-ink-800">{progressLabel(entry)}</span>
+                <span className="text-ink-300">/</span>
                 <span>Rank #{entry.rank_position ?? '–'} of {totalRanked}</span>
                 {behind > 0 && (
                   <>
-                    <span>·</span>
-                    <span className="text-amber-300">
+                    <span className="text-ink-300">/</span>
+                    <span className="font-medium text-amber-800">
                       Behind by {behind} {units.plural}
                     </span>
                   </>
                 )}
               </div>
               {nextAiring && (
-                <div className="mt-2 inline-flex items-center gap-1.5 rounded-lg border border-sky-400/15 bg-sky-400/[0.06] px-2 py-1 text-[11px] text-sky-200">
+                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-sky-700/25 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-800">
                   <CalendarClock size={12} />
                   {nextAiring.label}
-                  <span className="text-sky-300/60">· {formatUnixDate(entry.next_airing_at)}</span>
+                  <span className="text-sky-700/70">· {formatUnixDate(entry.next_airing_at)}</span>
                 </div>
               )}
               {entry.genres?.length > 0 && (
@@ -210,21 +210,21 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                   {entry.genres.slice(0, 6).map((genre) => (
                     <span
                       key={genre}
-                      className="rounded-lg border border-white/[0.06] bg-white/[0.03] px-2 py-1 text-[10.5px] text-slate-400"
+                      className="rounded-md border border-ink/15 bg-paper-100 px-2 py-1 font-mono text-[10px] text-ink-600"
                     >
                       {genre}
                     </span>
                   ))}
                 </div>
               )}
-              <div className="mt-3 flex flex-wrap items-center gap-3 text-[11px] text-slate-500">
+              <div className="mt-3 flex flex-wrap items-center gap-3 font-mono text-[10.5px] text-ink-500">
                 {entry.last_synced_at && <span>Synced {new Date(entry.last_synced_at).toLocaleDateString()}</span>}
                 {anilistUrl && (
                   <a
                     href={anilistUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-brand-300 transition-colors hover:text-brand-200"
+                    className="inline-flex items-center gap-1 font-semibold text-brand-700 underline decoration-brand-500/40 underline-offset-2 transition-colors hover:text-brand-600"
                   >
                     View on AniList <ExternalLink size={11} />
                   </a>
@@ -233,14 +233,14 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
             </div>
           </div>
 
-          <div className="my-6 h-px bg-white/[0.06]" />
+          <div className="my-6 h-px bg-ink/10" />
 
           <div className="grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
             <div>
-              <label className="mb-2 block text-[11px] font-semibold uppercase tracking-[0.14em] text-slate-500">
+              <label className="mb-2 block font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-ink-500">
                 Progress ({units.long})
               </label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => stepProgress(-1)}
@@ -264,7 +264,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                     }
                   }}
                   aria-label={`${units.long} completed`}
-                  className="h-10 w-20 rounded-xl border border-white/[0.09] bg-white/[0.035] text-center text-sm font-semibold tabular-nums text-white focus:border-brand-400/60"
+                  className="h-10 w-20 rounded-xl border-[1.5px] border-ink/25 bg-paper-50 text-center text-sm font-bold tabular-nums text-ink transition-colors focus:border-brand-600 focus:bg-white"
                 />
                 <button
                   type="button"
@@ -275,7 +275,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                 >
                   <Plus size={15} />
                 </button>
-                <span className="ml-1 text-[12.5px] text-slate-500">
+                <span className="ml-1 text-[12.5px] text-ink-600">
                   of {entry.total_units != null ? `${entry.total_units} ${units.long}` : 'unknown total'}
                 </span>
               </div>
@@ -287,16 +287,16 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
               role="checkbox"
               aria-checked={completed}
               className={cn(
-                'inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-[12.5px] font-medium transition-all',
+                'inline-flex h-10 items-center gap-2 rounded-xl border-[1.5px] px-3.5 text-[12.5px] font-semibold transition-all active:translate-x-px active:translate-y-px',
                 completed
-                  ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200'
-                  : 'border-white/[0.09] bg-white/[0.035] text-slate-300 hover:bg-white/[0.07]',
+                  ? 'border-emerald-700/35 bg-emerald-600/10 text-emerald-800'
+                  : 'border-ink/25 bg-paper-50 text-ink-800 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] hover:border-emerald-700/50 hover:bg-emerald-50 hover:text-emerald-900 hover:shadow-none',
               )}
             >
               <span
                 className={cn(
-                  'flex h-4 w-4 items-center justify-center rounded border transition-colors',
-                  completed ? 'border-emerald-400 bg-emerald-400 text-ink-950' : 'border-white/20',
+                  'flex h-4 w-4 items-center justify-center rounded border-[1.5px] transition-colors',
+                  completed ? 'border-emerald-800 bg-emerald-600 text-paper-50' : 'border-ink/35 bg-paper-50',
                 )}
               >
                 {completed && <Check size={11} strokeWidth={3} />}
@@ -309,7 +309,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
             <div>
               <label
                 htmlFor="liked-notes"
-                className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-emerald-300/80"
+                className="mb-2 flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-emerald-800"
               >
                 <ThumbsUp size={12} /> What I liked
               </label>
@@ -325,7 +325,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
             <div>
               <label
                 htmlFor="disliked-notes"
-                className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-rose-300/80"
+                className="mb-2 flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-rose-800"
               >
                 <ThumbsDown size={12} /> What I disliked
               </label>
@@ -339,7 +339,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
               />
             </div>
           </div>
-          <p className="mt-2 text-[11px] text-slate-600">
+          <p className="mt-2.5 text-[11px] leading-relaxed text-ink-500">
             Liked and disliked notes are fed to your local model when generating recommendations and answering
             questions about your taste.
           </p>
@@ -347,32 +347,32 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
           {error && (
             <div
               role="alert"
-              className="mt-4 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3.5 py-2.5 text-[12.5px] text-rose-100"
+              className="mt-4 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12.5px] text-rose-950"
             >
-              <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+              <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-700" />
               {error}
             </div>
           )}
 
-          <div className="mt-6 flex flex-col-reverse items-stretch justify-between gap-3 border-t border-white/[0.06] pt-5 sm:flex-row sm:items-center">
+          <div className="mt-6 flex flex-col-reverse items-stretch justify-between gap-3 border-t border-ink/10 pt-5 sm:flex-row sm:items-center">
             <button
               type="button"
               onClick={handleDelete}
               disabled={saving || deleting}
-              className="btn-ghost h-10 px-3.5 text-rose-300 hover:border-rose-400/30 hover:bg-rose-500/10 hover:text-rose-200"
+              className="btn-ghost h-10 px-3.5 text-rose-700 hover:border-rose-700 hover:bg-rose-50 hover:text-rose-800"
             >
               {deleting ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
               Remove from list
             </button>
             <div className="flex items-center justify-end gap-2">
-              <button type="button" onClick={onClose} disabled={saving || deleting} className="btn-ghost h-10 px-4">
+              <button type="button" onClick={onClose} disabled={saving || deleting} className="btn-ghost h-10 px-4 text-[13px]">
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={handleSave}
                 disabled={saving || deleting || !hasChanges}
-                className="btn-primary h-10 px-4"
+                className="btn-primary h-10 px-4 text-[13px]"
               >
                 {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
                 Save changes

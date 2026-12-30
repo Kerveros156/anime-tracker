@@ -43,14 +43,14 @@ function GenerationProgress({ log, currentStage, elapsedSeconds, onCancel }) {
   const activeIndex = stageIndex(currentStage)
   return (
     <div className="panel mt-4 animate-fade-in overflow-hidden">
-      <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-3 sm:px-5">
+      <div className="flex items-center justify-between gap-3 border-b-[1.5px] border-ink/10 bg-paper-100 px-4 py-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-brand-500/15 text-brand-200">
-            <Sparkles size={15} className="animate-pulse-soft" />
+          <span className="seal h-8 w-8 -rotate-2">
+            <Sparkles size={14} className="animate-pulse-soft" />
           </span>
           <div className="min-w-0">
-            <div className="truncate text-[13px] font-medium text-slate-100">Crafting your picks…</div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-500">
+            <div className="truncate font-display text-[14px] font-bold tracking-tight text-ink">Crafting your picks…</div>
+            <div className="mt-0.5 flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-ink-500">
               <Clock3 size={11} />
               {elapsedSeconds}s elapsed · local model + live AniList data
             </div>
@@ -70,32 +70,35 @@ function GenerationProgress({ log, currentStage, elapsedSeconds, onCancel }) {
             <div
               key={stage.id}
               className={cn(
-                'flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-[12px] transition-colors',
+                'flex items-center gap-2.5 rounded-xl border-[1.5px] px-3 py-2.5 text-[12px] transition-colors',
                 active
-                  ? 'border-brand-400/25 bg-brand-500/[0.08] text-slate-100'
+                  ? 'border-brand-600/50 bg-brand-50 font-medium text-ink shadow-[2px_2px_0_0_rgba(207,69,43,0.25)]'
                   : done
-                    ? 'border-white/[0.055] bg-white/[0.025] text-slate-400'
-                    : 'border-white/[0.04] bg-transparent text-slate-600',
+                    ? 'border-emerald-700/20 bg-emerald-600/[0.06] text-ink-700'
+                    : 'border-dashed border-ink/15 bg-transparent text-ink-500',
               )}
             >
               {done ? (
-                <CheckCircle2 size={15} className="shrink-0 text-emerald-400" />
+                <CheckCircle2 size={15} className="shrink-0 text-emerald-700" />
               ) : active ? (
-                <Loader2 size={15} className="shrink-0 animate-spin text-brand-300" />
+                <Loader2 size={15} className="shrink-0 animate-spin text-brand-600" />
               ) : (
-                <Circle size={15} className="shrink-0 text-slate-700" />
+                <Circle size={15} className="shrink-0 text-ink-300" />
               )}
               <span className="min-w-0 flex-1 leading-snug">{stage.label}</span>
+              <span className="shrink-0 font-mono text-[9.5px] tabular-nums text-ink-400">
+                {String(index + 1).padStart(2, '0')}
+              </span>
             </div>
           )
         })}
       </div>
 
       {log.length > 0 && (
-        <div className="max-h-[120px] space-y-1.5 overflow-y-auto border-t border-white/[0.055] bg-black/15 px-4 py-3 text-[11.5px] text-slate-400 sm:px-5">
+        <div className="max-h-[120px] space-y-1.5 overflow-y-auto border-t-[1.5px] border-ink/10 bg-paper-100 px-4 py-3 font-mono text-[10.5px] leading-relaxed text-ink-600 sm:px-5">
           {log.slice(-4).map((item, index) => (
             <div key={`${item.at}-${index}`} className="flex items-start gap-2">
-              <span className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-brand-400/70" />
+              <span className="mt-[6px] h-1.5 w-1.5 shrink-0 rounded-sm bg-brand-500" />
               <span className="min-w-0">{item.message}</span>
             </div>
           ))}
@@ -109,12 +112,12 @@ function RecommendationSkeleton() {
   return (
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {[0, 1, 2].map((index) => (
-        <div key={index} className="overflow-hidden rounded-3xl border border-white/[0.055] bg-ink-850">
+        <div key={index} className="overflow-hidden rounded-2xl border-[1.5px] border-ink/15 bg-paper-50 shadow-card">
           <div className="shimmer h-52 w-full" />
           <div className="space-y-3 p-4">
-            <div className="shimmer h-4 w-3/4 rounded-full" />
-            <div className="shimmer h-3 w-full rounded-full" />
-            <div className="shimmer h-3 w-5/6 rounded-full" />
+            <div className="shimmer h-4 w-3/4 rounded-md" />
+            <div className="shimmer h-3 w-full rounded-md" />
+            <div className="shimmer h-3 w-5/6 rounded-md" />
             <div className="shimmer h-10 w-full rounded-xl" />
           </div>
         </div>
@@ -126,10 +129,10 @@ function RecommendationSkeleton() {
 function RecommendationCard({ rec, index, adding, onAdd }) {
   return (
     <article
-      className="group flex animate-fade-up flex-col overflow-hidden rounded-3xl border border-white/[0.07] bg-ink-850 shadow-card transition-all duration-200 hover:-translate-y-0.5 hover:border-brand-400/25 hover:shadow-glow"
+      className="group flex animate-fade-up flex-col overflow-hidden rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 shadow-card transition-all duration-200 hover:-translate-x-0.5 hover:-translate-y-0.5 hover:border-ink hover:shadow-lift"
       style={{ animationDelay: `${Math.min(index, 6) * 55}ms` }}
     >
-      <div className="relative h-52 overflow-hidden bg-ink-800">
+      <div className="relative h-52 overflow-hidden border-b-[1.5px] border-ink/15 bg-paper-200">
         <Cover
           src={rec.cover_image}
           alt={rec.title}
@@ -137,38 +140,38 @@ function RecommendationCard({ rec, index, adding, onAdd }) {
           className="h-full w-full transition-transform duration-500 group-hover:scale-[1.04]"
           iconSize={30}
         />
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0f121a] via-[#0f121a]/25 to-transparent" />
+        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-night via-night/40 to-transparent" />
         <div className="absolute left-3 top-3 flex flex-wrap items-center gap-1.5">
-          <span className={cn('chip px-2 py-1 text-[10px] backdrop-blur-md', mediaClass(rec.media_type))}>
+          <span className={cn('chip px-2 py-1 text-[10px] shadow-[2px_2px_0_0_rgba(23,19,13,0.25)]', mediaClass(rec.media_type))}>
             {mediaLabel(rec.media_type)}
           </span>
           {rec.status && (
-            <span className={cn('chip px-2 py-1 text-[10px] backdrop-blur-md', statusClass(rec.status))}>
+            <span className={cn('chip px-2 py-1 text-[10px] shadow-[2px_2px_0_0_rgba(23,19,13,0.25)]', statusClass(rec.status))}>
               {statusLabel(rec.status)}
             </span>
           )}
         </div>
-        <div className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-full border border-white/15 bg-black/35 font-display text-[11px] font-bold text-white backdrop-blur-md">
+        <div className="absolute right-3 top-3 flex h-7 w-7 items-center justify-center rounded-lg border-[1.5px] border-ink bg-paper-50 font-mono text-[11px] font-bold text-ink shadow-seal">
           {index + 1}
         </div>
-        <h3 className="absolute inset-x-4 bottom-3 line-clamp-2 font-display text-[17px] font-semibold leading-snug tracking-tight text-white drop-shadow-lg">
+        <h3 className="absolute inset-x-4 bottom-3 line-clamp-2 font-display text-[18px] font-extrabold leading-snug tracking-tight text-paper-50 drop-shadow-lg">
           {rec.title}
         </h3>
       </div>
 
       <div className="flex flex-1 flex-col p-4">
-        <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-brand-300/85">
+        <div className="flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.16em] text-brand-700">
           <Wand2 size={12} />
           Why you&apos;ll like this
         </div>
-        <p className="mt-2 flex-1 text-[13px] leading-relaxed text-slate-300">{rec.reason}</p>
+        <p className="mt-2 flex-1 text-[13px] leading-relaxed text-ink-700">{rec.reason}</p>
 
         {rec.genres?.length > 0 && (
           <div className="mt-3.5 flex flex-wrap gap-1.5">
             {rec.genres.slice(0, 4).map((genre) => (
               <span
                 key={genre}
-                className="rounded-lg border border-white/[0.06] bg-white/[0.03] px-2 py-1 text-[10.5px] text-slate-400"
+                className="rounded-md border border-ink/15 bg-paper-100 px-2 py-1 font-mono text-[10px] text-ink-600"
               >
                 {genre}
               </span>
@@ -176,10 +179,10 @@ function RecommendationCard({ rec, index, adding, onAdd }) {
           </div>
         )}
 
-        <div className="mt-4 flex items-center gap-2 border-t border-white/[0.06] pt-3.5">
+        <div className="mt-4 flex items-center gap-2 border-t border-ink/10 pt-3.5">
           {rec.added ? (
             <>
-              <span className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.08] text-[12.5px] font-medium text-emerald-300">
+              <span className="flex h-10 flex-1 items-center justify-center gap-1.5 rounded-xl border-[1.5px] border-emerald-700/30 bg-emerald-600/10 text-[12.5px] font-semibold text-emerald-800">
                 <Check size={14} />
                 Added to your list
               </span>
@@ -402,18 +405,22 @@ export default function RecommendationsView({
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-6xl px-4 pb-28 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-7">
+      <div className="mx-auto w-full max-w-6xl px-4 pb-28 pt-6 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="font-display text-[26px] font-semibold tracking-tight text-white sm:text-[30px]">
+            <div className="eyebrow flex items-center gap-2">
+              <span className="h-px w-5 bg-brand-600" />
+              The reading room
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2.5">
+              <h1 className="font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
                 Recommendations
               </h1>
-              <span className="hidden items-center gap-1 rounded-full border border-brand-400/20 bg-brand-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-brand-200 sm:inline-flex">
-                <Compass size={10} /> Grounded by AniList
+              <span className="hidden items-center gap-1 rounded-md border-[1.5px] border-ink bg-ink px-2 py-1 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-paper-50 shadow-seal sm:inline-flex">
+                <Compass size={11} className="text-brand-300" /> Grounded by AniList
               </span>
             </div>
-            <p className="mt-1 max-w-2xl text-[13px] text-slate-400">
+            <p className="mt-2.5 max-w-2xl text-[13px] leading-relaxed text-ink-600">
               Your local model reads your rankings and notes, searches AniList for real unseen titles, then ranks
               them and explains why each one fits you.
             </p>
@@ -431,17 +438,27 @@ export default function RecommendationsView({
           />
         </div>
 
-        <div className="panel relative mt-4 overflow-hidden p-4 sm:p-5">
-          <div className="pointer-events-none absolute -right-16 -top-24 h-56 w-56 rounded-full bg-brand-500/[0.13] blur-3xl" />
+        <div className="panel relative mt-5 overflow-hidden p-4 sm:p-5">
+          <div
+            className="pointer-events-none absolute inset-y-0 right-0 w-40 opacity-[0.07]"
+            style={{
+              backgroundImage: 'radial-gradient(circle at 1px 1px, #17130d 1.5px, transparent 0)',
+              backgroundSize: '10px 10px',
+            }}
+          />
           <div className="relative">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="flex items-center gap-2 text-[13px] font-medium text-slate-100">
-                  <Wand2 size={15} className="text-brand-300" />
-                  Generate fresh picks
-                </div>
-                <div className="mt-0.5 text-[11.5px] text-slate-500">
-                  Runs on <span className="font-medium text-slate-300">{model}</span> · takes about 30–60 seconds
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-center gap-3">
+                <span className="seal h-10 w-10 -rotate-2">
+                  <Wand2 size={17} />
+                </span>
+                <div>
+                  <div className="font-display text-[16px] font-extrabold tracking-tight text-ink">
+                    Generate fresh picks
+                  </div>
+                  <div className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-500">
+                    Runs on <span className="font-semibold text-ink-700">{model}</span> · about 30–60 seconds
+                  </div>
                 </div>
               </div>
               <div className="segmented" role="tablist" aria-label="Recommendation media filter">
@@ -464,7 +481,7 @@ export default function RecommendationsView({
               </div>
             </div>
 
-            <div className="mt-3.5 flex flex-col gap-2 sm:flex-row">
+            <div className="mt-4 flex flex-col gap-2 sm:flex-row">
               <div className="relative flex-1">
                 <textarea
                   ref={moodRef}
@@ -481,10 +498,10 @@ export default function RecommendationsView({
                   placeholder="Mood or request (optional) — e.g. dark thriller"
                   title="Examples: “something short, dark and psychological”, “cozy fantasy manga”, “like Frieren but darker”"
                   aria-label="Mood or request for recommendations"
-                  className="field h-11 max-h-28 min-h-[44px] resize-none py-2.5 text-[13px] leading-relaxed disabled:opacity-60"
+                  className="field h-11 max-h-28 min-h-[44px] resize-none py-2.5 pr-14 text-[13px] leading-relaxed disabled:opacity-60"
                 />
                 {mood.length > 0 && (
-                  <span className="pointer-events-none absolute bottom-1.5 right-3 text-[10px] tabular-nums text-slate-600">
+                  <span className="pointer-events-none absolute bottom-2 right-3 font-mono text-[10px] tabular-nums text-ink-400">
                     {mood.length}/280
                   </span>
                 )}
@@ -516,13 +533,13 @@ export default function RecommendationsView({
             </div>
 
             {!hasEntries && (
-              <p className="mt-3 text-[11.5px] leading-relaxed text-slate-500">
+              <p className="mt-3 text-[11.5px] leading-relaxed text-ink-500">
                 Tip: you don&apos;t have any ranked titles yet, so picks will lean on your mood and each title&apos;s
                 genres. Add a few rankings in{' '}
                 <button
                   type="button"
                   onClick={() => onNavigate?.('list')}
-                  className="font-medium text-brand-300 underline decoration-brand-400/40 underline-offset-2 hover:text-brand-200"
+                  className="font-semibold text-brand-700 underline decoration-brand-500/40 underline-offset-2 hover:text-brand-600"
                 >
                   My List
                 </button>{' '}
@@ -535,14 +552,14 @@ export default function RecommendationsView({
         {error && (
           <div
             role="alert"
-            className="mt-4 flex items-start gap-2.5 rounded-2xl border border-rose-400/25 bg-rose-500/[0.085] px-4 py-3 text-[12.5px] leading-relaxed text-rose-50"
+            className="mt-4 flex items-start gap-2.5 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-4 py-3 text-[12.5px] leading-relaxed text-rose-950"
           >
-            <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-300" />
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-rose-700" />
             <span className="min-w-0 flex-1">{error}</span>
             <button
               type="button"
               onClick={() => setError(null)}
-              className="shrink-0 rounded-lg px-2 py-0.5 text-[11px] font-medium text-rose-200/80 hover:bg-white/[0.07]"
+              className="shrink-0 rounded-lg px-2 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wide text-rose-800 hover:bg-rose-200/60"
             >
               Dismiss
             </button>
@@ -560,9 +577,11 @@ export default function RecommendationsView({
 
         {loadError && recs.length === 0 && !loadingCache ? (
           <div role="alert" className="panel mt-6 flex flex-col items-center px-6 py-12 text-center">
-            <AlertCircle size={24} className="text-rose-300" />
-            <h3 className="mt-3 text-[15px] font-medium text-white">Couldn&apos;t load saved recommendations</h3>
-            <p className="mt-1.5 max-w-md text-[12.5px] text-slate-400">{loadError}</p>
+            <AlertCircle size={24} className="text-rose-700" />
+            <h3 className="mt-3 font-display text-[18px] font-extrabold text-ink">
+              Couldn&apos;t load saved recommendations
+            </h3>
+            <p className="mt-1.5 max-w-md text-[12.5px] text-ink-600">{loadError}</p>
             <button
               type="button"
               onClick={() => {
@@ -579,15 +598,15 @@ export default function RecommendationsView({
             <RecommendationSkeleton />
           </div>
         ) : recs.length === 0 ? (
-          <div className="mt-6 rounded-3xl border border-dashed border-white/[0.1] bg-white/[0.015] px-6 py-14 text-center">
+          <div className="mt-6 rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50/70 px-6 py-14 text-center">
             <div className="relative mx-auto w-fit">
-              <div className="glow-orb absolute inset-0 rounded-[22px] opacity-40 blur-2xl" />
-              <div className="glow-orb relative flex h-16 w-16 animate-floaty items-center justify-center rounded-[22px] text-white shadow-glow">
-                <Compass size={27} strokeWidth={2} />
+              <div className="absolute left-1/2 top-1/2 h-20 w-20 -translate-x-1/2 -translate-y-1/2 rotate-6 rounded-[18px] border-[1.5px] border-ink/25 bg-paper-200" />
+              <div className="seal relative h-16 w-16 -rotate-3 animate-floaty">
+                <Compass size={27} strokeWidth={2.1} />
               </div>
             </div>
-            <h3 className="mt-5 font-display text-xl font-semibold text-white">No picks yet</h3>
-            <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-slate-400">
+            <h3 className="mt-5 font-display text-[24px] font-extrabold tracking-tight text-ink">No picks yet</h3>
+            <p className="mx-auto mt-2 max-w-md text-[13px] leading-relaxed text-ink-600">
               Choose Anime, Manga, or Both, add a mood if you like, and hit Generate. Every title comes from a live
               AniList search, filtered so nothing already in your list shows up.
             </p>
@@ -602,12 +621,16 @@ export default function RecommendationsView({
           </div>
         ) : (
           <div className="mt-7">
-            <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-3.5 flex flex-wrap items-end justify-between gap-2">
               <div>
-                <h2 className="font-display text-[17px] font-semibold tracking-tight text-white">
+                <div className="eyebrow flex items-center gap-2">
+                  <span className="h-px w-4 bg-brand-600" />
+                  Fresh off the press
+                </div>
+                <h2 className="mt-1.5 font-display text-[22px] font-extrabold tracking-tight text-ink">
                   Picked for you
                 </h2>
-                <p className="mt-0.5 text-[11.5px] text-slate-500">
+                <p className="mt-1 font-mono text-[10.5px] uppercase tracking-wider text-ink-500">
                   {recs.length} {recs.length === 1 ? 'title' : 'titles'} not in your list
                   {generatedAt && (
                     <span title={formatIso(generatedAt)}> · generated {relativeTime(generatedAt)}</span>
@@ -615,13 +638,15 @@ export default function RecommendationsView({
                   {modelUsed && (
                     <>
                       {' '}
-                      with <span className="text-slate-400">{modelUsed}</span>
+                      with <span className="text-ink-700">{modelUsed}</span>
                     </>
                   )}
                 </p>
               </div>
               {generating && (
-                <span className="text-[11px] text-slate-500">Regenerating will replace these when done…</span>
+                <span className="font-mono text-[10px] uppercase tracking-wider text-ink-500">
+                  Regenerating will replace these when done…
+                </span>
               )}
             </div>
             <div className={cn('grid gap-4 sm:grid-cols-2 xl:grid-cols-3', generating && 'opacity-55 transition-opacity')}>
@@ -635,9 +660,9 @@ export default function RecommendationsView({
                 />
               ))}
             </div>
-            <p className="mt-4 text-center text-[11px] text-slate-600">
-              Reasons are written by your local model from your real rankings, notes and each title&apos;s AniList
-              metadata. Double-check before starting something long!
+            <p className="mt-5 text-center font-mono text-[10px] uppercase tracking-wider text-ink-500">
+              Reasons are written by your local model from your real rankings, notes and AniList metadata.
+              Double-check before starting something long!
             </p>
           </div>
         )}

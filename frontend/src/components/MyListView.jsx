@@ -93,7 +93,7 @@ function RankControl({ entry, maxRank, disabled, onSave }) {
           }
         }}
         aria-label={`New rank for ${entry.title}`}
-        className="h-8 w-12 shrink-0 rounded-lg border border-brand-400/60 bg-ink-900 text-center font-display text-[15px] font-semibold tabular-nums text-white shadow-[0_0_0_3px_rgba(139,124,246,0.12)]"
+        className="h-9 w-14 shrink-0 rounded-lg border-[1.5px] border-brand-600 bg-paper-50 text-center font-display text-[20px] font-extrabold tabular-nums text-ink shadow-[3px_3px_0_0_rgba(207,69,43,0.3)]"
       />
     )
   }
@@ -111,7 +111,7 @@ function RankControl({ entry, maxRank, disabled, onSave }) {
       onMouseDown={(event) => event.stopPropagation()}
       title="Click to type a new rank"
       aria-label={`Rank ${entry.rank_position}. Click to edit.`}
-      className="flex h-8 w-11 shrink-0 items-center justify-center rounded-lg font-display text-[17px] font-semibold tabular-nums text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-50"
+      className="flex h-10 w-12 shrink-0 items-center justify-center rounded-lg font-display text-[21px] font-extrabold tabular-nums leading-none text-ink-500 transition-colors hover:bg-paper-200 hover:text-brand-600 disabled:opacity-50"
     >
       {entry.rank_position}.
     </button>
@@ -124,14 +124,14 @@ function ListSkeleton() {
       {[0, 1, 2, 3, 4].map((index) => (
         <div
           key={index}
-          className="flex items-center gap-3 rounded-2xl border border-white/[0.05] bg-ink-850 px-4 py-3"
+          className="flex items-center gap-3 rounded-xl border-[1.5px] border-ink/15 bg-paper-50 px-4 py-3"
         >
-          <div className="shimmer h-8 w-5 rounded-lg" />
-          <div className="shimmer h-6 w-8 rounded-lg" />
-          <div className="shimmer h-[64px] w-11 rounded-lg" />
+          <div className="shimmer h-8 w-5 rounded-md" />
+          <div className="shimmer h-9 w-10 rounded-md" />
+          <div className="shimmer h-[68px] w-12 rounded-lg" />
           <div className="flex-1 space-y-2">
-            <div className="shimmer h-3.5 w-1/2 rounded-full" />
-            <div className="shimmer h-3 w-2/3 rounded-full" />
+            <div className="shimmer h-3.5 w-1/2 rounded-md" />
+            <div className="shimmer h-3 w-2/3 rounded-md" />
           </div>
         </div>
       ))}
@@ -147,27 +147,27 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
         (result.latest_aired_unit != null ? `${result.latest_aired_unit} aired` : '')
   const meta = [formatLabel(result.format), statusLabel(result.status), unitText].filter(Boolean)
   return (
-    <div className="flex items-center gap-3 rounded-xl px-2 py-2 transition-colors hover:bg-white/[0.035]">
+    <div className="flex items-center gap-3 rounded-lg border-[1.5px] border-transparent px-2 py-2 transition-colors hover:border-ink/10 hover:bg-paper-100">
       <Cover
         src={result.cover_image}
         alt={result.title}
         mediaType={result.media_type}
-        className="h-[62px] w-[44px] rounded-lg border border-white/[0.07]"
+        className="h-[62px] w-[44px] rounded-md border-[1.5px] border-ink/60"
         iconSize={16}
       />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-2">
-          <span className="truncate text-[13.5px] font-medium text-slate-100">{result.title}</span>
+          <span className="truncate text-[13.5px] font-semibold text-ink">{result.title}</span>
         </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-slate-500">
-          <span className={cn('chip px-1.5 py-0.5 text-[10px]', mediaClass(result.media_type))}>
+        <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-ink-500">
+          <span className={cn('chip px-1.5 py-0.5 text-[9.5px]', mediaClass(result.media_type))}>
             {mediaLabel(result.media_type)}
           </span>
           <span>{meta.join(' · ')}</span>
           {result.season_year && <span>· {result.season_year}</span>}
         </div>
         {result.genres?.length > 0 && (
-          <div className="mt-1 truncate text-[11px] text-slate-600">{result.genres.slice(0, 4).join(', ')}</div>
+          <div className="mt-1 truncate text-[11px] text-ink-500">{result.genres.slice(0, 4).join(', ')}</div>
         )}
       </div>
       <button
@@ -177,7 +177,7 @@ function SearchResultRow({ result, inList, adding, onAdd }) {
         className={cn(
           'h-9 shrink-0 px-3 text-[12px]',
           inList
-            ? 'btn cursor-default border border-emerald-400/15 bg-emerald-400/[0.07] text-emerald-300 opacity-100'
+            ? 'btn cursor-default border-emerald-700/25 bg-emerald-600/10 text-emerald-800 opacity-100 shadow-none'
             : 'btn-soft',
         )}
       >
@@ -482,32 +482,39 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-5 sm:px-6 lg:px-8 lg:pb-12 lg:pt-7">
+      <div className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-6 lg:px-8 lg:pb-12 lg:pt-8">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-display text-[26px] font-semibold tracking-tight text-white sm:text-[30px]">My List</h1>
-            <p className="mt-1 text-[13px] text-slate-400">
-              One definitive ranking — <span className="text-slate-300">#1 is your favorite</span>. No tiers, no ties.
+            <div className="eyebrow flex items-center gap-2">
+              <span className="h-px w-5 bg-brand-600" />
+              The ledger
+            </div>
+            <h1 className="mt-2 font-display text-[32px] font-extrabold leading-none tracking-tight text-ink sm:text-[38px]">
+              My List
+            </h1>
+            <p className="mt-2.5 text-[13px] text-ink-600">
+              One definitive ranking — <span className="font-semibold text-ink">#1 is your favorite</span>. No tiers,
+              no ties.
             </p>
           </div>
-          <div className="hidden items-center gap-2 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2 text-[11.5px] text-slate-400 sm:flex">
-            <ListOrdered size={14} className="text-brand-300" />
+          <div className="hidden items-center gap-2 rounded-lg border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-3 py-2 font-mono text-[10.5px] font-medium uppercase tracking-wider text-ink-600 sm:flex">
+            <ListOrdered size={14} className="text-brand-600" />
             {counts.ALL} ranked {counts.ALL === 1 ? 'title' : 'titles'}
           </div>
         </div>
 
-        <div className="mt-5 rounded-2xl border border-white/[0.07] bg-ink-850 p-3 shadow-card">
+        <div className="mt-5 rounded-2xl border-[1.5px] border-ink/25 bg-paper-50 p-3 shadow-[4px_4px_0_0_rgba(23,19,13,0.12)]">
           <div className="flex flex-col gap-2 sm:flex-row">
             <div className="relative flex-1">
               {searchPending || searchLoading ? (
                 <Loader2
                   size={16}
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 animate-spin text-brand-300"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 animate-spin text-brand-600"
                 />
               ) : (
                 <Search
                   size={16}
-                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500"
+                  className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-ink-500"
                 />
               )}
               <input
@@ -534,7 +541,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   type="button"
                   onClick={handleClearSearch}
                   aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-slate-200"
+                  className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-ink-500 transition-colors hover:bg-paper-200 hover:text-ink"
                 >
                   <X size={14} />
                 </button>
@@ -543,10 +550,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             <button
               type="button"
               onClick={openManual}
-              className={cn(
-                'btn-ghost h-11 shrink-0 px-4 text-[12.5px]',
-                manualOpen && 'border-brand-400/30 bg-brand-500/10 text-brand-200',
-              )}
+              className={cn('h-11 shrink-0 px-4 text-[12px]', manualOpen ? 'btn-ink' : 'btn-ghost')}
             >
               {manualOpen ? <X size={14} /> : <Plus size={15} />}
               {manualOpen ? 'Close manual' : 'Add manually'}
@@ -556,19 +560,22 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
           {manualOpen && (
             <form
               onSubmit={handleManualSubmit}
-              className="mt-3 animate-fade-in rounded-2xl border border-white/[0.065] bg-white/[0.022] p-3.5 sm:p-4"
+              className="mt-3 animate-fade-in rounded-xl border-[1.5px] border-dashed border-ink/25 bg-paper-100 p-3.5 sm:p-4"
             >
               <div className="mb-3 flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-[13px] font-medium text-slate-100">Add a manual entry</div>
-                  <div className="mt-0.5 text-[11px] text-slate-500">
+                  <div className="font-display text-[14px] font-bold text-ink">Add a manual entry</div>
+                  <div className="mt-0.5 text-[11px] text-ink-500">
                     For titles AniList doesn&apos;t list or private notes. Manual entries don&apos;t auto-sync.
                   </div>
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="sm:col-span-3">
-                  <label htmlFor="manual-title" className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  <label
+                    htmlFor="manual-title"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
                     Title
                   </label>
                   <input
@@ -582,7 +589,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   />
                 </div>
                 <div>
-                  <span className="mb-1.5 block text-[11px] font-medium text-slate-400">Type</span>
+                  <span className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600">
+                    Type
+                  </span>
                   <div className="segmented flex h-10 w-full">
                     {['ANIME', 'MANGA'].map((type) => (
                       <button
@@ -600,7 +609,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   </div>
                 </div>
                 <div>
-                  <label htmlFor="manual-status" className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  <label
+                    htmlFor="manual-status"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
                     Release status
                   </label>
                   <select
@@ -617,7 +629,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   </select>
                 </div>
                 <div>
-                  <label htmlFor="manual-total" className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  <label
+                    htmlFor="manual-total"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
                     Total {manual.media_type === 'MANGA' ? 'chapters' : 'episodes'}
                   </label>
                   <input
@@ -631,7 +646,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   />
                 </div>
                 <div>
-                  <label htmlFor="manual-progress" className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  <label
+                    htmlFor="manual-progress"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
                     Your progress
                   </label>
                   <input
@@ -645,7 +663,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   />
                 </div>
                 <div>
-                  <label htmlFor="manual-latest" className="mb-1.5 block text-[11px] font-medium text-slate-400">
+                  <label
+                    htmlFor="manual-latest"
+                    className="mb-1.5 block font-mono text-[9.5px] font-semibold uppercase tracking-wider text-ink-600"
+                  >
                     Latest released
                   </label>
                   <input
@@ -662,9 +683,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
               {manualError && (
                 <div
                   role="alert"
-                  className="mt-3 flex items-start gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.08] px-3 py-2 text-[12px] text-rose-100"
+                  className="mt-3 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3 py-2 text-[12px] text-rose-950"
                 >
-                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-300" />
+                  <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                   {manualError}
                 </div>
               )}
@@ -681,23 +702,25 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
           )}
 
           {!manualOpen && searchActive && (
-            <div className="mt-3 border-t border-white/[0.06] pt-3">
+            <div className="mt-3 border-t border-ink/15 pt-3">
               <div className="mb-1.5 flex items-center justify-between gap-2 px-1">
-                <span className="text-[11px] font-medium text-slate-500">
+                <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-ink-500">
                   {searchPending || searchLoading ? 'Searching AniList…' : `AniList results for “${searchedQuery || trimmedQuery}”`}
                 </span>
                 {!searchPending && !searchLoading && !searchError && results.length > 0 && (
-                  <span className="text-[10.5px] text-slate-600">Cached locally after first search</span>
+                  <span className="hidden font-mono text-[9.5px] uppercase tracking-wider text-ink-400 sm:inline">
+                    Cached locally after first search
+                  </span>
                 )}
               </div>
 
               {searchError ? (
                 <div
                   role="alert"
-                  className="flex flex-col items-start justify-between gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.07] px-3.5 py-3 text-[12.5px] text-rose-100 sm:flex-row sm:items-center"
+                  className="flex flex-col items-start justify-between gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-3 text-[12.5px] text-rose-950 sm:flex-row sm:items-center"
                 >
                   <span className="flex items-start gap-2">
-                    <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+                    <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-700" />
                     {searchError}
                   </span>
                   <button
@@ -712,10 +735,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                 <div className="space-y-1">
                   {[0, 1, 2].map((index) => (
                     <div key={index} className="flex items-center gap-3 px-2 py-2">
-                      <div className="shimmer h-[62px] w-[44px] rounded-lg" />
+                      <div className="shimmer h-[62px] w-[44px] rounded-md" />
                       <div className="flex-1 space-y-2">
-                        <div className="shimmer h-3.5 w-2/5 rounded-full" />
-                        <div className="shimmer h-3 w-3/5 rounded-full" />
+                        <div className="shimmer h-3.5 w-2/5 rounded-md" />
+                        <div className="shimmer h-3 w-3/5 rounded-md" />
                       </div>
                     </div>
                   ))}
@@ -738,9 +761,9 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                   })}
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-white/[0.08] px-4 py-7 text-center">
-                  <p className="text-[13px] text-slate-300">No titles found for “{searchedQuery || trimmedQuery}”.</p>
-                  <p className="mt-1 text-[11.5px] text-slate-500">
+                <div className="rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-4 py-7 text-center">
+                  <p className="text-[13px] font-medium text-ink-800">No titles found for “{searchedQuery || trimmedQuery}”.</p>
+                  <p className="mt-1 text-[11.5px] text-ink-500">
                     Try a shorter title, the romaji name, or add it manually.
                   </p>
                 </div>
@@ -751,8 +774,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
 
         <div className="mb-3 mt-7 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="font-display text-[17px] font-semibold tracking-tight text-white">Ranked list</h2>
-            <p className="mt-0.5 text-[11.5px] text-slate-500">
+            <h2 className="font-display text-[20px] font-extrabold tracking-tight text-ink">Ranked list</h2>
+            <p className="mt-0.5 text-[11.5px] text-ink-500">
               Drag a row to reorder, or click a rank number to jump to an exact position.
             </p>
           </div>
@@ -771,7 +794,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                 className={cn('segmented-btn', filter === value && 'segmented-btn-active')}
               >
                 {label}
-                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-200' : 'text-slate-600')}>
+                <span className={cn('ml-1 tabular-nums', filter === value ? 'text-brand-300' : 'text-ink-400')}>
                   {counts[value]}
                 </span>
               </button>
@@ -782,13 +805,10 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
         {loading ? (
           <ListSkeleton />
         ) : loadError ? (
-          <div
-            role="alert"
-            className="panel flex flex-col items-center px-6 py-12 text-center"
-          >
-            <AlertCircle size={24} className="text-rose-300" />
-            <h3 className="mt-3 text-[15px] font-medium text-white">Couldn&apos;t load your list</h3>
-            <p className="mt-1.5 max-w-md text-[12.5px] text-slate-400">{loadError}</p>
+          <div role="alert" className="panel flex flex-col items-center px-6 py-12 text-center">
+            <AlertCircle size={24} className="text-brand-600" />
+            <h3 className="mt-3 font-display text-[17px] font-bold text-ink">Couldn&apos;t load your list</h3>
+            <p className="mt-1.5 max-w-md text-[12.5px] text-ink-600">{loadError}</p>
             <button
               type="button"
               onClick={() => {
@@ -802,11 +822,13 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
           </div>
         ) : entries.length === 0 ? (
           <div className="panel flex flex-col items-center px-6 py-14 text-center">
-            <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-brand-400/20 bg-brand-500/10 text-brand-200">
+            <div className="seal h-14 w-14 -rotate-3 text-[15px]">
               <ListOrdered size={25} />
             </div>
-            <h3 className="mt-4 font-display text-xl font-semibold text-white">Your ranking starts here</h3>
-            <p className="mt-2 max-w-md text-[13px] leading-relaxed text-slate-400">
+            <h3 className="mt-4 font-display text-[22px] font-extrabold tracking-tight text-ink">
+              Your ranking starts here
+            </h3>
+            <p className="mt-2 max-w-md text-[13px] leading-relaxed text-ink-600">
               Search AniList above to add your first anime or manga. Every title gets a strict numbered rank —
               easy to reorder later, by drag or by number.
             </p>
@@ -815,8 +837,8 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             </button>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-white/[0.09] px-5 py-10 text-center">
-            <p className="text-[13px] text-slate-300">
+          <div className="rounded-2xl border-[1.5px] border-dashed border-ink/25 bg-paper-50 px-5 py-10 text-center">
+            <p className="text-[13px] text-ink-700">
               No {filter === 'ANIME' ? 'anime' : 'manga'} in your list yet.
             </p>
             <button
@@ -828,7 +850,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
             </button>
           </div>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {filtered.map((entry) => {
               const isDragging = draggingId === entry.id
               const isDragOver = dragOverId === entry.id && draggingId !== entry.id
@@ -853,18 +875,18 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     }
                   }}
                   className={cn(
-                    'group relative flex cursor-pointer items-center gap-2 rounded-2xl border bg-ink-850 px-2.5 py-2.5 shadow-card transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
+                    'group relative flex cursor-pointer items-center gap-2 rounded-xl border-[1.5px] border-ink/20 bg-paper-50 px-2.5 py-2.5 shadow-[3px_3px_0_0_rgba(23,19,13,0.09)] transition-all duration-150 sm:gap-3 sm:px-4 sm:py-3',
                     isDragging
-                      ? 'border-brand-400/30 opacity-40'
+                      ? 'border-brand-600/40 opacity-40'
                       : isDragOver
-                        ? 'border-brand-400/60 bg-brand-500/[0.06] shadow-glow ring-1 ring-brand-400/25'
-                        : 'border-white/[0.06] hover:border-white/[0.13] hover:bg-ink-800',
+                        ? 'border-brand-600 bg-brand-50 shadow-ink-lg'
+                        : 'hover:-translate-y-px hover:border-ink hover:shadow-ink',
                     savingRankId === entry.id && 'animate-pulse-soft',
                   )}
                 >
                   <span
                     title="Drag to reorder"
-                    className="flex h-9 w-4 shrink-0 cursor-grab items-center justify-center rounded-md text-slate-600 transition-colors group-hover:text-slate-400 active:cursor-grabbing sm:w-5"
+                    className="flex h-9 w-4 shrink-0 cursor-grab items-center justify-center rounded-md text-ink-400 transition-colors group-hover:text-ink-600 active:cursor-grabbing sm:w-5"
                   >
                     <GripVertical size={16} />
                   </span>
@@ -880,38 +902,38 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
                     src={entry.cover_image}
                     alt={entry.title}
                     mediaType={entry.media_type}
-                    className="h-[64px] w-[46px] rounded-xl border border-white/[0.07] shadow-sm sm:h-[72px] sm:w-[52px]"
+                    className="h-[68px] w-[48px] rounded-lg border-[1.5px] border-ink/70 shadow-[2px_2px_0_0_rgba(23,19,13,0.22)] sm:h-[78px] sm:w-[54px]"
                     iconSize={18}
                   />
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
-                      <h3 className="line-clamp-1 text-[14px] font-medium text-slate-100 transition-colors group-hover:text-white sm:text-[15px]">
+                      <h3 className="line-clamp-1 text-[14px] font-semibold text-ink sm:text-[15.5px]">
                         {entry.title}
                       </h3>
                       {entry.liked_notes && (
-                        <span title="Has liked notes" className="hidden shrink-0 text-emerald-400/70 sm:inline-flex">
+                        <span title="Has liked notes" className="hidden shrink-0 text-emerald-700 sm:inline-flex">
                           <ThumbsUp size={11} />
                         </span>
                       )}
                       {entry.disliked_notes && (
-                        <span title="Has disliked notes" className="hidden shrink-0 text-rose-400/70 sm:inline-flex">
+                        <span title="Has disliked notes" className="hidden shrink-0 text-rose-700 sm:inline-flex">
                           <ThumbsDown size={11} />
                         </span>
                       )}
                     </div>
                     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      <span className={cn('chip px-2 py-0.5 text-[10px]', mediaClass(entry.media_type))}>
+                      <span className={cn('chip px-2 py-0.5 text-[9.5px]', mediaClass(entry.media_type))}>
                         {mediaLabel(entry.media_type)}
                       </span>
-                      <span className={cn('chip px-2 py-0.5 text-[10px]', statusClass(entry.status))}>
+                      <span className={cn('chip px-2 py-0.5 text-[9.5px]', statusClass(entry.status))}>
                         {statusLabel(entry.status)}
                       </span>
-                      <span className="chip border border-brand-400/15 bg-brand-500/[0.08] px-2 py-0.5 text-[10px] text-brand-200">
+                      <span className="chip border-brand-600/35 bg-paper-100 px-2 py-0.5 text-[9.5px] text-brand-800">
                         {progressLabel(entry)}
                       </span>
                       {entry.genres?.length > 0 && (
-                        <span className="hidden truncate text-[11px] text-slate-600 md:inline">
+                        <span className="hidden truncate text-[11px] text-ink-500 md:inline">
                           {entry.genres.slice(0, 2).join(' · ')}
                         </span>
                       )}
@@ -920,7 +942,7 @@ export default function MyListView({ refreshKey, onDataChanged, notify }) {
 
                   <ChevronRight
                     size={17}
-                    className="shrink-0 text-slate-600 transition-all group-hover:translate-x-0.5 group-hover:text-slate-300"
+                    className="shrink-0 text-ink-400 transition-all group-hover:translate-x-0.5 group-hover:text-brand-600"
                   />
                 </div>
               )

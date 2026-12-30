@@ -507,7 +507,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-bg flex h-full min-h-0 overflow-hidden text-slate-100">
+    <div className="app-bg flex h-full min-h-0 overflow-hidden text-ink">
       <Sidebar tab={tab} onNavigate={setTab} stats={stats} onOpenSettings={() => setSettingsOpen(true)} />
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -543,10 +543,10 @@ export default function App() {
         {backendDown && (
           <div
             role="alert"
-            className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-2.5 text-[12.5px] leading-relaxed text-rose-50 sm:mx-4 lg:mx-8"
+            className="mx-3 mt-3 flex items-center justify-between gap-3 rounded-xl border-[1.5px] border-rose-700/35 bg-rose-100/80 px-4 py-2.5 text-[12.5px] leading-relaxed text-rose-950 shadow-[2px_2px_0_0_rgba(23,19,13,0.12)] sm:mx-4 lg:mx-8"
           >
             <span className="flex min-w-0 items-start gap-2">
-              <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-300" />
+              <AlertCircle size={15} className="mt-0.5 shrink-0 text-rose-700" />
               <span>
                 Can&apos;t reach the local Anime Tracker service. Try closing and reopening the app — retrying
                 automatically.
@@ -559,7 +559,7 @@ export default function App() {
                 refreshTags({ silent: true })
                 loadStats()
               }}
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-rose-300/20 bg-rose-300/10 px-2.5 py-1.5 text-[11px] font-medium text-rose-100 transition-colors hover:bg-rose-300/20"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border-[1.5px] border-rose-800/35 bg-paper-50 px-2.5 py-1.5 font-mono text-[10.5px] font-semibold uppercase tracking-wide text-rose-900 transition-colors hover:bg-rose-100"
             >
               <RefreshCw size={12} />
               Retry

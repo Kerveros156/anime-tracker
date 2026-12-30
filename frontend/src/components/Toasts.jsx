@@ -4,17 +4,17 @@ const STYLES = {
   success: {
     icon: CheckCircle2,
     iconClass: 'text-emerald-300',
-    ring: 'border-emerald-400/20',
+    accent: 'border-l-emerald-400',
   },
   error: {
     icon: AlertCircle,
-    iconClass: 'text-rose-300',
-    ring: 'border-rose-400/25',
+    iconClass: 'text-brand-300',
+    accent: 'border-l-brand-400',
   },
   info: {
     icon: Info,
     iconClass: 'text-sky-300',
-    ring: 'border-sky-400/20',
+    accent: 'border-l-sky-400',
   },
 }
 
@@ -32,14 +32,14 @@ export default function Toasts({ toasts, onDismiss }) {
           <div
             key={toast.id}
             role="status"
-            className={`pointer-events-auto flex animate-slide-in-right items-start gap-3 rounded-2xl border ${style.ring} bg-[#12151d]/95 px-4 py-3 text-sm text-slate-200 shadow-float backdrop-blur-xl`}
+            className={`pointer-events-auto flex animate-slide-in-right items-start gap-3 rounded-xl border-[1.5px] border-l-4 ${style.accent} border-ink bg-ink px-4 py-3 text-[13px] text-paper-100 shadow-float`}
           >
             <Icon size={17} className={`mt-0.5 shrink-0 ${style.iconClass}`} />
             <p className="min-w-0 flex-1 leading-relaxed">{toast.message}</p>
             <button
               type="button"
               onClick={() => onDismiss(toast.id)}
-              className="-mr-1 -mt-0.5 rounded-lg p-1 text-slate-500 transition-colors hover:bg-white/[0.06] hover:text-slate-200"
+              className="-mr-1 -mt-0.5 rounded-lg p-1 text-paper-300/60 transition-colors hover:bg-paper/10 hover:text-paper-50"
               aria-label="Dismiss notification"
             >
               <X size={14} />
