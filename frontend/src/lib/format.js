@@ -129,24 +129,245 @@ export function computeBehind(entry) {
   return Math.max(0, Number(entry.latest_aired_unit) - Number(entry.progress || 0))
 }
 
-export function nextAiringInfo(entry, nowMs = Date.now()) {
-  if (entry.media_type !== 'ANIME' || entry.next_airing_at == null) return null
-  const airingMs = Number(entry.next_airing_at) * 1000
-  if (!Number.isFinite(airingMs)) return null
-  const diff = airingMs - nowMs
-  const ep = entry.next_airing_episode != null ? `Ep ${entry.next_airing_episode}` : 'Next ep'
-  if (diff > 0) {
+const RELEASE_DAY_MS = 24 * 3600 * 1000
+
+function releaseFallbackLabel(format) {
+  const value = String(format || '').toUpperCase()
+  if (value === 'MOVIE') return 'Movie'
+  if (value === 'SPECIAL') return 'Special'
+  if (value === 'TV' || value === 'TV_SHORT') return 'Season 1'
+  return value ? formatLabel(value) : ''
+}
+
+export function formatReleaseDistance(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return ''
+  if (ms < RELEASE_DAY_MS) {
+    const hours = Math.floor(ms / 3600000)
+    const minutes = Math.floor((ms % 3600000) / 60000)
+    if (hours > 0) return `in ${hours}h ${minutes}m`
+    return `in ${Math.max(1, minutes)}m`
+  }
+  const days = Math.floor(ms / RELEASE_DAY_MS)
+  if (days < 14) return `in ${days} ${days === 1 ? 'day' : 'days'}`
+  if (days < 45) {
+    const weeks = Math.round(days / 7)
+    return `in ${weeks} ${weeks === 1 ? 'week' : 'weeks'}`
+  }
+  if (days < 365) {
+    const months = Math.max(1, Math.round(days / 30.44))
+    if (months >= 12) return 'in 1 year'
+    return `in ${months} ${months === 1 ? 'month' : 'months'}`
+  }
+  const years = Math.floor(days / 365)
+  const months = Math.round((days % 365) / 30.44)
+  if (months >= 12) {
+    const totalYears = years + 1
+    return `in ${totalYears} ${totalYears === 1 ? 'year' : 'years'}`
+  }
+  if (months > 0) {
+    return `in ${years} ${years === 1 ? 'year' : 'years'} ${months} ${months === 1 ? 'month' : 'months'}`
+  }
+  return `in ${years} ${years === 1 ? 'year' : 'years'}`
+}
+
+function formatMonthsDistance(months) {
+  if (!Number.isFinite(months) || months <= 0) return ''
+  const years = Math.floor(months / 12)
+  const rest = months % 12
+  if (years > 0 && rest > 0) {
+    return `in ${years} ${years === 1 ? 'year' : 'years'} ${rest} ${rest === 1 ? 'month' : 'months'}`
+  }
+  if (years > 0) return `in ${years} ${years === 1 ? 'year' : 'years'}`
+  return `in ${rest} ${rest === 1 ? 'month' : 'months'}`
+}
+
+function parseReleaseDate(date, precision) {
+  const match = /^(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(String(date || '').trim())
+  if (!match) return null
+  const year = Number(match[1])
+  const month = match[2] ? Number(match[2]) : null
+  const day = match[3] ? Number(match[3]) : null
+  if (!Number.isFinite(year) || year <= 0) return null
+  const effectivePrecision =
+    precision === 'day' && month && day
+      ? 'day'
+      : (precision === 'month' || precision === 'day') && month
+        ? 'month'
+        : 'year'
+  return { year, month, day, precision: effectivePrecision }
+}
+
+function formatReleaseDateText(info) {
+  if (!info) return 'Date TBA'
+  if (info.precision === 'day' && info.month && info.day) {
+    return new Date(info.year, info.month - 1, info.day).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+    })
+  }
+  if (info.precision === 'month' && info.month) {
+    return new Date(info.year, info.month - 1, 1).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: 'short',
+    })
+  }
+  return String(info.year)
+}
+
+function releasePartTitle(release, what) {
+  const title = String(release?.title || '').trim()
+  if (!title || title.toLowerCase() === what.toLowerCase()) return ''
+  return title
+}
+
+function describeEpisodeRelease(release, nowMs) {
+  const rawLabel = release?.label
+  const label = String(
+    rawLabel === undefined || rawLabel === null ? releaseFallbackLabel(release?.format) : rawLabel,
+  ).trim()
+  const episodeText =
+    release?.episode != null ? `Ep ${release.episode}` : 'Next ep'
+  const what = [label, episodeText].filter(Boolean).join(' · ')
+  if (release?.at == null) {
+    const summary = `${what} · Date TBA`
+    const title = releasePartTitle(release, what)
     return {
-      tone: diff < 24 * 3600 * 1000 ? 'soon' : 'normal',
-      label: `${ep} in ${formatCountdown(diff)}`,
-      detail: `Airs ${formatUnixDate(entry.next_airing_at)}`,
+      tone: 'tba',
+      kind: 'episode',
+      what,
+      dateText: 'Date TBA',
+      relativeText: null,
+      chipLabel: 'Date TBA',
+      summary,
+      detail: [title, summary].filter(Boolean).join(' · '),
     }
   }
-  if (diff > -2 * 3600 * 1000) {
-    return { tone: 'now', label: `${ep} airing now`, detail: `Aired ${formatUnixDate(entry.next_airing_at)}` }
+  const airingMs = Number(release.at) * 1000
+  if (!Number.isFinite(airingMs)) return null
+  const diff = airingMs - nowMs
+  if (diff <= -2 * 3600 * 1000) return null
+  const dateText = formatUnixDate(release.at)
+  const title = releasePartTitle(release, what)
+  if (diff <= 0) {
+    const summary = `${what} · ${dateText} — airing now`
+    return {
+      tone: 'now',
+      kind: 'episode',
+      what,
+      dateText,
+      relativeText: 'airing now',
+      chipLabel: 'Airing now',
+      summary,
+      detail: [title, summary].filter(Boolean).join(' · '),
+    }
   }
-  return null
+  const relativeText = formatReleaseDistance(diff)
+  const summary = `${what} · ${dateText} — ${relativeText}`
+  return {
+    tone: diff < RELEASE_DAY_MS ? 'soon' : 'normal',
+    kind: 'episode',
+    what,
+    dateText,
+    relativeText,
+    chipLabel: relativeText,
+    summary,
+    detail: [title, summary].filter(Boolean).join(' · '),
+  }
 }
+
+function describePremiereRelease(release, nowMs) {
+  const rawLabel = release?.label
+  const what = String(
+    (rawLabel === undefined || rawLabel === null ? releaseFallbackLabel(release?.format) : rawLabel) ||
+      'Next release',
+  ).trim()
+  const parsed = parseReleaseDate(release?.date, release?.date_precision)
+  const title = releasePartTitle(release, what)
+  if (!parsed) {
+    const summary = `${what} · Date TBA`
+    return {
+      tone: 'tba',
+      kind: 'premiere',
+      what,
+      dateText: 'Date TBA',
+      relativeText: null,
+      chipLabel: 'Date TBA',
+      summary,
+      detail: [title, summary].filter(Boolean).join(' · '),
+    }
+  }
+  const dateText = formatReleaseDateText(parsed)
+  const now = new Date(nowMs)
+  let relativeText = null
+  let tone = 'normal'
+  if (parsed.precision === 'day' && parsed.month && parsed.day) {
+    const target = new Date(parsed.year, parsed.month - 1, parsed.day)
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+    const dayDiff = Math.round((target.getTime() - today.getTime()) / RELEASE_DAY_MS)
+    if (dayDiff === 0) {
+      relativeText = 'today'
+      tone = 'soon'
+    } else if (dayDiff > 0) {
+      relativeText = formatReleaseDistance(dayDiff * RELEASE_DAY_MS)
+      tone = dayDiff <= 7 ? 'soon' : 'normal'
+    }
+  } else if (parsed.precision === 'month' && parsed.month) {
+    const monthsDiff =
+      (parsed.year - now.getFullYear()) * 12 + (parsed.month - 1 - now.getMonth())
+    if (monthsDiff === 0) {
+      relativeText = 'this month'
+      tone = 'soon'
+    } else if (monthsDiff > 0) {
+      relativeText = formatMonthsDistance(monthsDiff)
+      tone = monthsDiff <= 1 ? 'soon' : 'normal'
+    }
+  } else {
+    const yearsDiff = parsed.year - now.getFullYear()
+    if (yearsDiff === 0) {
+      relativeText = 'this year'
+      tone = 'soon'
+    } else if (yearsDiff > 0) {
+      relativeText = `in ${yearsDiff} ${yearsDiff === 1 ? 'year' : 'years'}`
+    }
+  }
+  const summary = relativeText
+    ? `${what} · ${dateText} — ${relativeText}`
+    : `${what} · ${dateText}`
+  return {
+    tone,
+    kind: 'premiere',
+    what,
+    dateText,
+    relativeText,
+    chipLabel: relativeText || dateText,
+    summary,
+    detail: [title, summary].filter(Boolean).join(' · '),
+  }
+}
+
+export function nextReleaseInfo(entry, nowMs = Date.now()) {
+  if (!entry || entry.media_type !== 'ANIME') return null
+  const release = entry.next_release
+  if (release && typeof release === 'object') {
+    if (release.kind === 'premiere') return describePremiereRelease(release, nowMs)
+    return describeEpisodeRelease(release, nowMs)
+  }
+  if (entry.next_airing_at == null) return null
+  return describeEpisodeRelease(
+    {
+      kind: 'episode',
+      label: '',
+      format: 'TV',
+      episode: entry.next_airing_episode,
+      at: entry.next_airing_at,
+      title: entry.title,
+    },
+    nowMs,
+  )
+}
+
+export const nextAiringInfo = nextReleaseInfo
 
 export function formatCountdown(ms) {
   const totalMinutes = Math.max(0, Math.floor(ms / 60000))

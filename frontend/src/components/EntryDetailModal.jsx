@@ -19,13 +19,12 @@ import {
   clampInt,
   cn,
   computeBehind,
-  formatUnixDate,
   groupLabel,
   isMoviePart,
   isSpecialPart,
   mediaClass,
   mediaLabel,
-  nextAiringInfo,
+  nextReleaseInfo,
   partKindLabel,
   progressLabel,
   statusClass,
@@ -117,7 +116,7 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
 
   const units = UNIT_LABELS[entry.media_type] || UNIT_LABELS.ANIME
   const max = entry.total_units ?? undefined
-  const nextAiring = nextAiringInfo(entry)
+  const nextRelease = nextReleaseInfo(entry)
   const behind = computeBehind(entry)
   const anilistUrl =
     entry.anilist_id != null
@@ -341,11 +340,18 @@ export default function EntryDetailModal({ entry, totalRanked, onClose, onSaved,
                   </>
                 )}
               </div>
-              {nextAiring && (
-                <div className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-sky-700/25 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-800">
+              {nextRelease && (
+                <div
+                  title={nextRelease.detail}
+                  className={cn(
+                    'mt-2.5 inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium',
+                    nextRelease.tone === 'tba'
+                      ? 'border-amber-700/25 bg-amber-500/15 text-amber-900'
+                      : 'border-sky-700/25 bg-sky-500/10 text-sky-800',
+                  )}
+                >
                   <CalendarClock size={12} />
-                  {nextAiring.label}
-                  <span className="text-sky-700/70">· {formatUnixDate(entry.next_airing_at)}</span>
+                  {nextRelease.summary}
                 </div>
               )}
               {entry.genres?.length > 0 && (

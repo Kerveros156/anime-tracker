@@ -14,6 +14,7 @@ import html
 import json
 import re
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -25,6 +26,10 @@ from .errors import AniListError, ValidationError
 MEDIA_TTL_SECONDS = 6 * 60 * 60
 SEARCH_TTL_SECONDS = 6 * 60 * 60
 CANDIDATE_TTL_SECONDS = 6 * 60 * 60
+
+
+def _media_cache_key(media_id: int) -> str:
+    return f"media:v2:{int(media_id)}"
 
 ANILIST_GENRES: list[str] = [
     "Action",
@@ -63,6 +68,7 @@ fragment MediaFields on Media {
   averageScore
   popularity
   seasonYear
+  startDate { year month day }
   description(asHtml: false)
   nextAiringEpisode { airingAt timeUntilAiring episode }
 }
@@ -192,6 +198,34 @@ def _cache_set(key: str, payload: Any, ttl_seconds: int) -> None:
         pass
 
 
+def _cache_set_many(items: list[tuple[str, Any, int]]) -> None:
+    """Write several cache entries in one transaction (used by search)."""
+
+    if not items:
+        return
+    try:
+        now = utc_now_iso()
+        with read_session() as conn:
+            conn.executemany(
+                "INSERT INTO anilist_cache (cache_key, payload, created_at, expires_at) "
+                "VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, "
+                "created_at = excluded.created_at, expires_at = excluded.expires_at",
+                [
+                    (
+                        key,
+                        json.dumps(payload, ensure_ascii=False),
+                        now,
+                        time.time() + ttl,
+                    )
+                    for key, payload, ttl in items
+                ],
+            )
+            conn.commit()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # Normalisation helpers
 # ---------------------------------------------------------------------------
@@ -224,6 +258,59 @@ def _display_title(title_block: dict | None) -> str:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return "Untitled"
+
+
+def _clean_start_date(value: Any) -> dict[str, int | None]:
+    block = value if isinstance(value, dict) else {}
+    year = _positive_int(block.get("year"))
+    month = _positive_int(block.get("month"))
+    day = _positive_int(block.get("day"))
+    if not year:
+        return {"year": None, "month": None, "day": None}
+    if month is None or month > 12:
+        return {"year": year, "month": None, "day": None}
+    if day is None or day > 31:
+        day = None
+    return {"year": year, "month": month, "day": day}
+
+
+def _date_text_from_start(start_date: dict[str, int | None]) -> tuple[str | None, str | None]:
+    year = start_date.get("year")
+    month = start_date.get("month")
+    day = start_date.get("day")
+    if year and month and day:
+        return f"{year:04d}-{month:02d}-{day:02d}", "day"
+    if year and month:
+        return f"{year:04d}-{month:02d}", "month"
+    if year:
+        return f"{year:04d}", "year"
+    return None, None
+
+
+def _date_sort_epoch(date_text: str | None) -> float | None:
+    """Approximate a release date as a UTC timestamp for ordering only."""
+
+    if not date_text:
+        return None
+    parts = str(date_text).split("-")
+    try:
+        year = int(parts[0])
+        month = int(parts[1]) if len(parts) > 1 else 1
+        day = int(parts[2]) if len(parts) > 2 else 1
+        return datetime(year, month, day, tzinfo=timezone.utc).timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _standalone_part_label(format_value: Any) -> str:
+    fmt = str(format_value or "").upper()
+    if fmt == "MOVIE":
+        return "Movie"
+    if fmt == "SPECIAL":
+        return "Special"
+    if fmt in ("TV", "TV_SHORT", ""):
+        return "Season 1"
+    return fmt.replace("_", " ").title()
 
 
 def normalize_media(raw: dict) -> dict[str, Any]:
@@ -269,18 +356,51 @@ def normalize_media(raw: dict) -> dict[str, Any]:
     cover = raw.get("coverImage") or {}
     cover_url = cover.get("extraLarge") or cover.get("large") or cover.get("medium") or ""
     genres = [str(g) for g in (raw.get("genres") or []) if g]
+    title = _display_title(raw.get("title"))
+    format_value = raw.get("format") or ""
+    start_date = _clean_start_date(raw.get("startDate"))
+
+    next_release: dict[str, Any] | None = None
+    if media_type == "ANIME":
+        if next_at is not None or next_episode is not None:
+            next_release = {
+                "kind": "episode",
+                "part_id": int(raw["id"]),
+                "format": format_value,
+                "label": _standalone_part_label(format_value),
+                "episode": next_episode,
+                "at": next_at,
+                "date": None,
+                "date_precision": None,
+                "title": title,
+            }
+        elif status == "NOT_YET_RELEASED":
+            date_text, precision = _date_text_from_start(start_date)
+            next_release = {
+                "kind": "premiere",
+                "part_id": int(raw["id"]),
+                "format": format_value,
+                "label": _standalone_part_label(format_value),
+                "episode": None,
+                "at": None,
+                "date": date_text,
+                "date_precision": precision,
+                "title": title,
+            }
 
     return {
         "anilist_id": int(raw["id"]),
-        "title": _display_title(raw.get("title")),
+        "title": title,
         "media_type": media_type,
         "cover_image": cover_url,
         "status": status,
-        "format": raw.get("format") or "",
+        "format": format_value,
         "total_units": total_units,
         "latest_aired_unit": latest_aired,
         "next_airing_at": next_at if media_type == "ANIME" else None,
         "next_airing_episode": next_episode if media_type == "ANIME" else None,
+        "next_release": next_release if media_type == "ANIME" else None,
+        "start_date": start_date,
         "genres": genres,
         "average_score": raw.get("averageScore"),
         "popularity": raw.get("popularity"),
@@ -416,7 +536,7 @@ async def _expand_tv_season_graph(
             if len(raw_media) - initial_count + len(to_fetch) >= max_extra:
                 break
             if not force_refresh:
-                cached, fresh = _cache_get(f"media:v1:{nid}")
+                cached, fresh = _cache_get(_media_cache_key(nid))
                 cached_media = cached.get("Media") if isinstance(cached, dict) else None
                 if isinstance(cached_media, dict) and fresh and "relations" in cached_media:
                     raw_media[nid] = cached_media
@@ -435,6 +555,7 @@ async def _expand_tv_season_graph(
                 )
             except AniListError:
                 break
+            cache_items: list[tuple[str, Any, int]] = []
             for item in (raw.get("Page") or {}).get("media") or []:
                 if not isinstance(item, dict) or item.get("id") is None:
                     continue
@@ -443,8 +564,11 @@ async def _expand_tv_season_graph(
                 except (TypeError, ValueError):
                     continue
                 raw_media[nid] = item
-                _cache_set(f"media:v1:{nid}", {"Media": item}, MEDIA_TTL_SECONDS)
+                cache_items.append(
+                    (_media_cache_key(nid), {"Media": item}, MEDIA_TTL_SECONDS)
+                )
                 fetched_any = True
+            _cache_set_many(cache_items)
         if not fetched_any:
             break
 
@@ -608,6 +732,92 @@ def _merged_franchise_status(
     return "FINISHED"
 
 
+def _franchise_part_layout(
+    raw_media: dict[int, dict[str, Any]],
+    member_ids: list[int],
+    linked_ids: list[int],
+) -> tuple[dict[int, str], list[int], list[int]]:
+    """Return display labels, announced future parts and full part order.
+
+    ``member_ids`` are the canonical released parts in watch order. Linked
+    past/alternative nodes are folded into their canonical version; linked
+    announced parts that are not watchable yet stay out of the checklist but
+    keep a stable label (for example "Season 2" or "Movie 2") so the Status
+    view can name the next release.
+    """
+
+    linked = {
+        int(mid)
+        for mid in list(member_ids) + list(linked_ids or [])
+        if mid in raw_media
+    }
+    member_set = {int(mid) for mid in member_ids}
+    if not linked:
+        return {}, [], list(member_ids)
+
+    _neighbours, prequels, alternatives = _franchise_graph(raw_media)
+    class_of: dict[int, int] = {}
+    for mid in sorted(linked):
+        if mid in class_of:
+            continue
+        version_class: set[int] = set()
+        stack = [mid]
+        while stack:
+            node = stack.pop()
+            if node in version_class:
+                continue
+            version_class.add(node)
+            for alt in alternatives.get(node, ()):
+                if alt in linked and alt not in version_class:
+                    stack.append(alt)
+        representative = _preferred_version(raw_media, version_class)
+        for node in version_class:
+            class_of[node] = representative
+
+    all_reps: set[int] = set(member_set)
+    for mid in linked:
+        rep = class_of.get(mid, mid)
+        if rep not in member_set:
+            all_reps.add(rep)
+
+    effective_prequels: dict[int, set[int]] = {rep: set() for rep in all_reps}
+    for mid in linked:
+        rep = class_of.get(mid, mid)
+        if rep not in all_reps:
+            continue
+        for prev in prequels.get(mid, ()):
+            if prev not in linked:
+                continue
+            prev_rep = class_of.get(prev, prev)
+            if prev_rep in all_reps and prev_rep != rep:
+                effective_prequels[rep].add(prev_rep)
+
+    ordered_all = _order_franchise(raw_media, all_reps, effective_prequels)
+    format_totals = {"TV": 0, "MOVIE": 0, "SPECIAL": 0}
+    for mid in ordered_all:
+        raw = raw_media.get(mid) or {}
+        fmt = str(raw.get("format") or "").upper()
+        key = fmt if fmt in ("MOVIE", "SPECIAL") else "TV"
+        format_totals[key] += 1
+
+    counters = {"TV": 0, "MOVIE": 0, "SPECIAL": 0}
+    labels: dict[int, str] = {}
+    for mid in ordered_all:
+        raw = raw_media.get(mid) or {}
+        fmt = str(raw.get("format") or "").upper()
+        key = fmt if fmt in ("MOVIE", "SPECIAL") else "TV"
+        counters[key] += 1
+        number = counters[key]
+        if key == "MOVIE":
+            labels[mid] = f"Movie {number}" if format_totals["MOVIE"] > 1 else "Movie"
+        elif key == "SPECIAL":
+            labels[mid] = f"Special {number}" if format_totals["SPECIAL"] > 1 else "Special"
+        else:
+            labels[mid] = f"Season {number}"
+    future_ids = [mid for mid in ordered_all if mid not in member_set]
+    return labels, future_ids, ordered_all
+
+
 def _aggregate_tv_group(
     raw_media: dict[int, dict[str, Any]],
     member_ids: list[int],
@@ -617,7 +827,7 @@ def _aggregate_tv_group(
     """Build one franchise metadata dict from linked TV seasons and films.
 
     The root part supplies title, cover, year and genres; episode totals,
-    latest aired count, status and next-airing info are merged across every
+    latest aired count, status and next-release info are merged across every
     canonical part so progress and completion work for the whole franchise.
     """
 
@@ -637,8 +847,82 @@ def _aggregate_tv_group(
     rep = dict(root_media)
     linked = sorted({int(mid) for mid in (linked_ids or [])} | {m["anilist_id"] for m in normalized})
     status = _merged_franchise_status(raw_media, normalized, linked)
+    labels, future_ids, ordered_all = _franchise_part_layout(raw_media, member_ids, linked)
+    order_index = {mid: index for index, mid in enumerate(ordered_all)}
+
+    # Cumulative episode numbers stay meaningful across the whole franchise.
+    next_airing_at: int | None = None
+    next_airing_episode: int | None = None
+    offset: int | None = 0
+    release_candidates: list[tuple[tuple[int, float, int], dict[str, Any]]] = []
+    now = time.time()
+    for media in normalized:
+        airing_at = media.get("next_airing_at")
+        episode = media.get("next_airing_episode")
+        cumulative_episode: int | None = None
+        if isinstance(episode, int):
+            cumulative_episode = offset + episode if offset is not None else episode
+        if airing_at is not None and (next_airing_at is None or airing_at < next_airing_at):
+            next_airing_episode = cumulative_episode
+            next_airing_at = airing_at
+        if airing_at is not None or episode is not None:
+            # A just-aired episode is no longer the "next" release.
+            if airing_at is None or airing_at >= now - 2 * 3600:
+                part_id = media["anilist_id"]
+                release = {
+                    "kind": "episode",
+                    "part_id": part_id,
+                    "format": media.get("format") or "",
+                    "label": labels.get(part_id, _standalone_part_label(media.get("format"))),
+                    "episode": cumulative_episode,
+                    "at": airing_at,
+                    "date": None,
+                    "date_precision": None,
+                    "title": media["title"],
+                }
+                idx = order_index.get(part_id, 10**6)
+                sort_key = (
+                    (0, float(airing_at), idx)
+                    if airing_at is not None
+                    else (1, 0.0, idx)
+                )
+                release_candidates.append((sort_key, release))
+        if offset is not None:
+            units = media.get("total_units")
+            offset = offset + units if isinstance(units, int) else None
+
+    for fid in future_ids:
+        raw = raw_media.get(fid)
+        if not isinstance(raw, dict):
+            continue
+        if str(raw.get("status") or "").upper() != "NOT_YET_RELEASED":
+            continue
+        start_date = _clean_start_date(raw.get("startDate"))
+        date_text, precision = _date_text_from_start(start_date)
+        raw_format = raw.get("format") or ""
+        release = {
+            "kind": "premiere",
+            "part_id": fid,
+            "format": raw_format,
+            "label": labels.get(fid, _standalone_part_label(raw_format)),
+            "episode": None,
+            "at": None,
+            "date": date_text,
+            "date_precision": precision,
+            "title": _display_title(raw.get("title")),
+        }
+        idx = order_index.get(fid, 10**6)
+        epoch = _date_sort_epoch(date_text)
+        sort_key = (0, epoch, idx) if epoch is not None else (1, 0.0, idx)
+        release_candidates.append((sort_key, release))
+
+    next_release = (
+        min(release_candidates, key=lambda item: item[0])[1] if release_candidates else None
+    )
+
     if len(normalized) < 2:
         rep["status"] = status
+        rep["next_release"] = next_release
         return rep
 
     totals = [m.get("total_units") for m in normalized]
@@ -647,23 +931,6 @@ def _aggregate_tv_group(
     latest_values = [m.get("latest_aired_unit") for m in normalized]
     known_latest = [v for v in latest_values if isinstance(v, int)]
     latest_aired_unit = sum(known_latest) if known_latest else None
-
-    # Cumulative episode numbers stay meaningful across the whole franchise.
-    next_airing_at: int | None = None
-    next_airing_episode: int | None = None
-    offset: int | None = 0
-    for media in normalized:
-        airing_at = media.get("next_airing_at")
-        if airing_at is not None and (next_airing_at is None or airing_at < next_airing_at):
-            episode = media.get("next_airing_episode")
-            if isinstance(episode, int) and offset is not None:
-                next_airing_episode = offset + episode
-            else:
-                next_airing_episode = episode
-            next_airing_at = airing_at
-        if offset is not None:
-            units = media.get("total_units")
-            offset = offset + units if isinstance(units, int) else None
 
     genres: list[str] = []
     for media in normalized:
@@ -697,6 +964,7 @@ def _aggregate_tv_group(
             "latest_aired_unit": latest_aired_unit,
             "next_airing_at": next_airing_at,
             "next_airing_episode": next_airing_episode,
+            "next_release": next_release,
             "genres": genres,
             "season_count": len(normalized),
             "season_ids": linked,
@@ -1029,7 +1297,7 @@ async def search_anilist(
     if len(query_text) > 120:
         raise ValidationError("Search term is too long.")
 
-    cache_key = f"search:v4:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
+    cache_key = f"search:v5:{media_type_value or 'ALL'}:{query_text.casefold()}:{page_number}:{page_size}"
     # Page 1 pulls a wider candidate pool (and franchise relations) so seasons
     # and films of the same show can be collapsed into one result before we
     # trim back to the requested page size.
@@ -1049,15 +1317,22 @@ async def search_anilist(
     )
     raw_page = raw.get("Page") or {}
     page = _normalize_page(raw_page)
+    # Search results already carry relations/startDate. Caching each raw title
+    # lets a subsequent Add reuse the franchise data without re-fetching it.
+    search_cache_items: list[tuple[str, Any, int]] = []
+    raw_media: dict[int, dict[str, Any]] = {}
+    for item in raw_page.get("media") or []:
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        try:
+            mid = int(item["id"])
+        except (TypeError, ValueError):
+            continue
+        raw_media[mid] = item
+        search_cache_items.append((_media_cache_key(mid), {"Media": item}, MEDIA_TTL_SECONDS))
+    if search_cache_items:
+        _cache_set_many(search_cache_items)
     if page_number == 1:
-        raw_media: dict[int, dict[str, Any]] = {}
-        for item in raw_page.get("media") or []:
-            if not isinstance(item, dict) or item.get("id") is None:
-                continue
-            try:
-                raw_media[int(item["id"])] = item
-            except (TypeError, ValueError):
-                continue
         await _expand_tv_season_graph(raw_media)
         collapsed = _collapse_tv_seasons(page["results"], raw_media)
         if query_text:
@@ -1124,7 +1399,7 @@ async def fetch_media_by_id(anilist_id: int, *, force_refresh: bool = False) -> 
     if media_id <= 0:
         raise ValidationError("anilist_id must be positive.")
 
-    cache_key = f"media:v1:{media_id}"
+    cache_key = _media_cache_key(media_id)
     try:
         raw = await _graphql(
             MEDIA_BY_ID_QUERY,
@@ -1165,7 +1440,7 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
         raise ValidationError("anilist_id must be positive.")
 
     # Older cache entries predate the relations field needed to find seasons.
-    cached, _fresh = _cache_get(f"media:v1:{media_id}")
+    cached, _fresh = _cache_get(_media_cache_key(media_id))
     cached_raw = cached.get("Media") if isinstance(cached, dict) else None
     needs_relations = not isinstance(cached_raw, dict) or "relations" not in cached_raw
     base = await fetch_media_by_id(media_id, force_refresh=force_refresh or needs_relations)
@@ -1176,7 +1451,7 @@ async def fetch_media_for_entry(anilist_id: int, *, force_refresh: bool = False)
     ):
         return base
 
-    cached, _fresh = _cache_get(f"media:v1:{media_id}")
+    cached, _fresh = _cache_get(_media_cache_key(media_id))
     raw = cached.get("Media") if isinstance(cached, dict) else None
     if not isinstance(raw, dict):
         return base
@@ -1229,7 +1504,7 @@ async def fetch_media_by_ids(ids: list[int], *, force_refresh: bool = True) -> d
             except (TypeError, ValueError):
                 continue
             raw_media[mid] = item
-            _cache_set(f"media:v1:{mid}", {"Media": item}, MEDIA_TTL_SECONDS)
+            _cache_set(_media_cache_key(mid), {"Media": item}, MEDIA_TTL_SECONDS)
 
     await _expand_tv_season_graph(raw_media, force_refresh=force_refresh)
     neighbours, prequels, alternatives = _franchise_graph(raw_media)

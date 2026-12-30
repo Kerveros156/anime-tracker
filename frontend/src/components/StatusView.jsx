@@ -15,10 +15,9 @@ import {
   clampInt,
   cn,
   computeBehind,
-  formatUnixDate,
   mediaClass,
   mediaLabel,
-  nextAiringInfo,
+  nextReleaseInfo,
   progressLabel,
   statusClass,
   statusLabel,
@@ -139,7 +138,7 @@ function ProgressControl({ entry, disabled, onCommit }) {
 function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) {
   const units = UNIT_LABELS[entry.media_type] || UNIT_LABELS.ANIME
   const behind = computeBehind(entry)
-  const nextAiring = nextAiringInfo(entry, nowMs)
+  const nextRelease = nextReleaseInfo(entry, nowMs)
   const completed = Boolean(entry.user_completed)
   const totalForBar = entry.total_units ?? entry.latest_aired_unit ?? null
   const barPercent =
@@ -159,7 +158,7 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
           'absolute inset-y-0 left-0 w-[4px]',
           behind > 0
             ? 'bg-amber-500'
-            : nextAiring
+            : nextRelease
               ? 'bg-indigo-600'
               : 'bg-brand-500',
         )}
@@ -221,20 +220,22 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
                 Behind by {behind} {behind === 1 ? units.shortLower : units.plural}
               </span>
             )}
-            {nextAiring && (
+            {nextRelease && (
               <span
-                title={nextAiring.detail}
+                title={nextRelease.detail}
                 className={cn(
                   'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[9.5px] font-medium uppercase tracking-wide',
-                  nextAiring.tone === 'now'
+                  nextRelease.tone === 'now'
                     ? 'border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
-                    : nextAiring.tone === 'soon'
+                    : nextRelease.tone === 'soon'
                       ? 'border-sky-700/30 bg-sky-500/10 text-sky-800'
-                      : 'border-ink/20 bg-paper-100 text-ink-700',
+                      : nextRelease.tone === 'tba'
+                        ? 'border-amber-700/30 bg-amber-500/15 text-amber-900'
+                        : 'border-ink/20 bg-paper-100 text-ink-700',
                 )}
               >
-                {nextAiring.tone === 'now' ? <Activity size={10} /> : <CalendarClock size={10} />}
-                {nextAiring.label}
+                {nextRelease.tone === 'now' ? <Activity size={10} /> : <CalendarClock size={10} />}
+                {nextRelease.chipLabel}
               </span>
             )}
           </div>
@@ -251,10 +252,18 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
             </div>
           )}
 
-          {nextAiring && (
-            <div className="mt-1.5 flex items-center gap-1.5 font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
-              <CalendarClock size={11} className="text-ink-400" />
-              Scheduled for {formatUnixDate(entry.next_airing_at)}
+          {nextRelease && (
+            <div
+              className="mt-1.5 flex items-start gap-1.5 text-[11px] text-ink-600"
+              title={nextRelease.detail}
+            >
+              <CalendarClock size={12} className="mt-0.5 shrink-0 text-ink-400" />
+              <span className="min-w-0">
+                <span className="font-mono text-[9.5px] uppercase tracking-wider text-ink-500">
+                  Next release:
+                </span>{' '}
+                <span className="font-semibold text-ink-800">{nextRelease.summary}</span>
+              </span>
             </div>
           )}
 
@@ -423,7 +432,7 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
     [entries],
   )
   const airingSoonCount = useMemo(
-    () => entries.filter((entry) => nextAiringInfo(entry, nowMs) != null).length,
+    () => entries.filter((entry) => nextReleaseInfo(entry, nowMs) != null).length,
     [entries, nowMs],
   )
 
@@ -472,7 +481,7 @@ export default function StatusView({ refreshKey, onDataChanged, onNavigate, noti
               {airingSoonCount > 0 && (
                 <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-700/30 bg-sky-500/10 px-3 py-2 font-mono text-[10px] font-semibold uppercase tracking-wider text-sky-800">
                   <CalendarClock size={13} />
-                  {airingSoonCount} with scheduled eps
+                  {airingSoonCount} with next release
                 </span>
               )}
             </div>

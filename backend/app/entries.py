@@ -23,6 +23,7 @@ _UPDATABLE_FIELDS = {
     "latest_aired_unit",
     "next_airing_at",
     "next_airing_episode",
+    "next_release",
     "progress",
     "user_completed",
     "liked_notes",
@@ -64,6 +65,17 @@ def row_to_entry(row: sqlite3.Row) -> dict[str, Any]:
     else:
         data["season_ids"] = []
     data["seasons"] = _clean_seasons(data.get("seasons"))
+    raw_release = data.get("next_release")
+    if isinstance(raw_release, str) and raw_release.strip():
+        try:
+            parsed_release = json.loads(raw_release)
+        except (TypeError, ValueError):
+            parsed_release = None
+        data["next_release"] = parsed_release if isinstance(parsed_release, dict) else None
+    elif isinstance(raw_release, dict):
+        data["next_release"] = raw_release
+    else:
+        data["next_release"] = None
     return data
 
 
@@ -459,8 +471,8 @@ def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[
             anilist_id, title, media_type, cover_image, status, total_units,
             latest_aired_unit, next_airing_at, next_airing_episode, progress,
             user_completed, rank_position, liked_notes, disliked_notes, genres,
-            last_synced_at, season_ids, seasons
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            last_synced_at, season_ids, seasons, next_release
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             values.get("anilist_id"),
@@ -481,6 +493,7 @@ def _insert_entry_row(conn: sqlite3.Connection, values: dict[str, Any]) -> dict[
             values.get("last_synced_at"),
             json.dumps(_clean_season_ids(values.get("season_ids"))),
             json.dumps(_clean_seasons(values.get("seasons")), ensure_ascii=False),
+            json.dumps(values.get("next_release"), ensure_ascii=False),
         ),
     )
     row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (cursor.lastrowid,)).fetchone()
@@ -521,6 +534,7 @@ def _media_values(
         "latest_aired_unit": media.get("latest_aired_unit"),
         "next_airing_at": media.get("next_airing_at"),
         "next_airing_episode": media.get("next_airing_episode"),
+        "next_release": media.get("next_release"),
         "progress": progress,
         "user_completed": bool(user_completed),
         "liked_notes": _normalize_notes(liked_notes),
@@ -581,6 +595,7 @@ def add_entry_from_anilist(
                 "latest_aired_unit": media.get("latest_aired_unit"),
                 "next_airing_at": media.get("next_airing_at"),
                 "next_airing_episode": media.get("next_airing_episode"),
+                "next_release": media.get("next_release"),
                 "genres": media.get("genres") or [],
                 "season_ids": season_ids,
                 "last_synced_at": utc_now_iso(),
@@ -640,6 +655,7 @@ def add_manual_entry(payload: dict[str, Any]) -> dict[str, Any]:
         "latest_aired_unit": latest,
         "next_airing_at": next_airing_at,
         "next_airing_episode": next_airing_episode,
+        "next_release": None,
         "progress": progress,
         "user_completed": bool(payload.get("user_completed")),
         "liked_notes": _normalize_notes(payload.get("liked_notes")),
@@ -689,6 +705,12 @@ def _apply_update(
     if "next_airing_episode" in fields:
         updates["next_airing_episode"] = _positive_or_none(
             fields["next_airing_episode"], field="next_airing_episode"
+        )
+
+    if "next_release" in fields:
+        release = fields["next_release"]
+        updates["next_release"] = json.dumps(
+            release if isinstance(release, dict) else None, ensure_ascii=False
         )
 
     if "liked_notes" in fields:
@@ -897,7 +919,7 @@ def _write_refreshed_media(
         UPDATE media_entries SET
             title = ?, cover_image = ?, status = ?, total_units = ?,
             latest_aired_unit = ?, next_airing_at = ?, next_airing_episode = ?,
-            genres = ?, season_ids = ?, seasons = ?, progress = ?,
+            next_release = ?, genres = ?, season_ids = ?, seasons = ?, progress = ?,
             user_completed = ?, last_synced_at = ?
         WHERE id = ?
         """,
@@ -909,6 +931,7 @@ def _write_refreshed_media(
             media.get("latest_aired_unit"),
             media.get("next_airing_at"),
             media.get("next_airing_episode"),
+            json.dumps(media.get("next_release"), ensure_ascii=False),
             json.dumps(media.get("genres") or [], ensure_ascii=False),
             json.dumps(season_ids),
             json.dumps(seasons_payload, ensure_ascii=False),
@@ -939,6 +962,13 @@ async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[d
     """
 
     items = list_entries(media_type)
+    with read_session() as conn:
+        missing_release_ids = {
+            row["id"]
+            for row in conn.execute(
+                "SELECT id FROM media_entries WHERE anilist_id IS NOT NULL AND next_release IS NULL"
+            )
+        }
     pending = [
         entry
         for entry in items
@@ -946,6 +976,7 @@ async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[d
         and (
             not entry.get("season_ids")
             or (len(entry.get("season_ids") or []) > 1 and not entry.get("seasons"))
+            or entry["id"] in missing_release_ids
         )
         and _refresh_fail_key(entry["id"]) not in _legacy_refresh_failed
     ]

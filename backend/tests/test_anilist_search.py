@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import httpx
 
@@ -27,6 +28,8 @@ def raw_media(
     synonyms=(),
     popularity=1000,
     status="FINISHED",
+    start_date=None,
+    next_airing=None,
 ):
     relations = []
     for relation_type, node_id, node_type, node_format in related:
@@ -38,7 +41,7 @@ def raw_media(
         )
     if episodes is None:
         episodes = 25 if media_type == "ANIME" else None
-    return {
+    media = {
         "id": media_id,
         "title": {
             "romaji": title,
@@ -61,9 +64,13 @@ def raw_media(
         "averageScore": 80,
         "popularity": popularity,
         "seasonYear": year,
+        "startDate": start_date or {"year": None, "month": None, "day": None},
         "description": "desc",
         "relations": {"edges": relations},
     }
+    if next_airing is not None:
+        media["nextAiringEpisode"] = next_airing
+    return media
 
 
 def raw_page(media):
@@ -708,3 +715,223 @@ def test_special_continuation_joins_franchise_but_side_story_specials_stay_separ
     assert finished["progress"] == 14
     assert finished["user_completed"] is True
     assert [part["format"] for part in finished["seasons"]] == ["TV", "SPECIAL", "SPECIAL"]
+
+
+def test_adding_after_search_reuses_cached_franchise_without_new_requests(client, monkeypatch):
+    medias = _season_chain(6)
+    calls = []
+
+    async def fake_graphql(query, variables, **kwargs):
+        cache_key = kwargs.get("cache_key")
+        if cache_key:
+            cached, fresh = anilist._cache_get(cache_key)
+            if cached is not None and fresh:
+                return cached
+        calls.append(variables)
+        if "id_in" in query:
+            ids = variables.get("ids") or []
+            result = raw_page([medias[i] for i in ids if i in medias])
+        elif "id" in variables:
+            result = {"Media": medias[variables["id"]]}
+        else:
+            result = raw_page(list(medias.values()))
+        if cache_key:
+            anilist._cache_set(cache_key, result, anilist.MEDIA_TTL_SECONDS)
+        return result
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+
+    page = asyncio.run(anilist.search_anilist("show", "ANIME", per_page=8))
+    assert page["results"][0]["season_ids"] == [1, 2, 3, 4, 5, 6]
+    calls.clear()
+
+    response = client.post("/api/entries", json={"anilist_id": 1})
+    assert response.status_code == 201, response.text
+    entry = response.json()
+    assert [part["anilist_id"] for part in entry["seasons"]] == [1, 2, 3, 4, 5, 6]
+    assert calls == []
+
+
+def test_next_release_for_announced_future_season(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            year=2020,
+            related=[("SEQUEL", 2, "ANIME", "TV")],
+        ),
+        2: raw_media(
+            2,
+            "Show Season 2",
+            episodes=12,
+            year=2027,
+            status="NOT_YET_RELEASED",
+            start_date={"year": 2027, "month": 12, "day": 21},
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    created = client.post("/api/entries", json={"anilist_id": 1}).json()
+    assert created["status"] == "RELEASING"
+    # One released part needs no multi-part checklist, but the announced
+    # sequel is still reported as the next release.
+    assert created["seasons"] == []
+    assert created["next_release"] == {
+        "kind": "premiere",
+        "part_id": 2,
+        "format": "TV",
+        "label": "Season 2",
+        "episode": None,
+        "at": None,
+        "date": "2027-12-21",
+        "date_precision": "day",
+        "title": "Show Season 2",
+    }
+    # Editing progress keeps the announced release metadata intact.
+    patched = client.patch(
+        f"/api/entries/{created['id']}", json={"progress": 4}
+    ).json()
+    assert patched["next_release"]["label"] == "Season 2"
+
+
+def test_next_release_for_announced_sequel_movie(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            year=2020,
+            related=[("SEQUEL", 2, "ANIME", "MOVIE")],
+        ),
+        2: raw_media(
+            2,
+            "Show Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2021,
+            related=[
+                ("PREQUEL", 1, "ANIME", "TV"),
+                ("SEQUEL", 3, "ANIME", "MOVIE"),
+            ],
+        ),
+        3: raw_media(
+            3,
+            "Show Movie 2",
+            fmt="MOVIE",
+            episodes=1,
+            status="NOT_YET_RELEASED",
+            start_date={"year": 2027, "month": 12},
+            related=[("PREQUEL", 2, "ANIME", "MOVIE")],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    entry = client.post("/api/entries", json={"anilist_id": 1}).json()
+    assert [part["anilist_id"] for part in entry["seasons"]] == [1, 2]
+    release = entry["next_release"]
+    assert release["kind"] == "premiere"
+    assert release["part_id"] == 3
+    assert release["format"] == "MOVIE"
+    assert release["label"] == "Movie 2"
+    assert release["date"] == "2027-12"
+    assert release["date_precision"] == "month"
+
+
+def test_next_release_uses_cumulative_next_episode_number(client, monkeypatch):
+    airing_at = int(time.time()) + 3 * 86400
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            year=2020,
+            related=[("SEQUEL", 2, "ANIME", "TV")],
+        ),
+        2: raw_media(
+            2,
+            "Show Season 2",
+            episodes=12,
+            year=2022,
+            status="RELEASING",
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+            next_airing={"airingAt": airing_at, "episode": 5},
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    entry = client.post("/api/entries", json={"anilist_id": 1}).json()
+    assert entry["next_airing_at"] == airing_at
+    assert entry["next_airing_episode"] == 17
+    assert entry["next_release"] == {
+        "kind": "episode",
+        "part_id": 2,
+        "format": "TV",
+        "label": "Season 2",
+        "episode": 17,
+        "at": airing_at,
+        "date": None,
+        "date_precision": None,
+        "title": "Show Season 2",
+    }
+
+
+def test_next_release_for_standalone_unreleased_anime(client, monkeypatch):
+    medias = {
+        7: raw_media(
+            7,
+            "Upcoming Show",
+            year=2027,
+            status="NOT_YET_RELEASED",
+            start_date={"year": 2027, "month": 12, "day": 21},
+        )
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    response = client.post("/api/entries", json={"anilist_id": 7})
+    assert response.status_code == 201, response.text
+    entry = response.json()
+    assert entry["status"] == "NOT_YET_RELEASED"
+    assert entry["next_release"]["kind"] == "premiere"
+    assert entry["next_release"]["label"] == "Season 1"
+    assert entry["next_release"]["date"] == "2027-12-21"
+    status_ids = [item["anilist_id"] for item in client.get("/api/status").json()]
+    assert 7 in status_ids
+
+
+def test_legacy_entry_picks_up_next_release_on_first_list(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            year=2020,
+            related=[("SEQUEL", 2, "ANIME", "TV")],
+        ),
+        2: raw_media(
+            2,
+            "Show Season 2",
+            episodes=12,
+            status="NOT_YET_RELEASED",
+            start_date={"year": 2027, "month": 12, "day": 21},
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+        ),
+    }
+    with db_session() as conn:
+        conn.execute(
+            """
+            INSERT INTO media_entries (
+                anilist_id, title, media_type, status, total_units,
+                latest_aired_unit, progress, user_completed, rank_position,
+                season_ids, seasons
+            ) VALUES (1, 'Show', 'ANIME', 'FINISHED', 12, 12, 12, 1, 1, '[1]', '[]')
+            """
+        )
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    rows = client.get("/api/entries").json()
+    entry = rows[0]
+    assert entry["next_release"]["part_id"] == 2
+    assert entry["next_release"]["label"] == "Season 2"
+    assert entry["next_release"]["date"] == "2027-12-21"

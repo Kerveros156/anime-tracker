@@ -127,6 +127,7 @@ def _entry_view(entry: dict[str, Any], *, include_notes: bool = True) -> dict[st
         "next_airing_at": entry.get("next_airing_at"),
         "next_airing_at_readable": _fmt_unix(entry.get("next_airing_at")),
         "next_airing_episode": entry.get("next_airing_episode"),
+        "next_release": entry.get("next_release"),
         "genres": entry.get("genres") or [],
     }
     latest = entry.get("latest_aired_unit")
@@ -259,6 +260,7 @@ async def search_anilist(query: str, media_type: str | None = None) -> dict[str,
                 "next_airing_at": item["next_airing_at"],
                 "next_airing_at_readable": _fmt_unix(item.get("next_airing_at")),
                 "next_airing_episode": item.get("next_airing_episode"),
+                "next_release": item.get("next_release"),
                 "genres": item.get("genres") or [],
                 "average_score": item.get("average_score"),
                 "description": (item.get("description") or "")[:280],

@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS media_entries (
     genres TEXT NOT NULL DEFAULT '[]',
     last_synced_at TEXT,
     season_ids TEXT NOT NULL DEFAULT '[]',
-    seasons TEXT NOT NULL DEFAULT '[]'
+    seasons TEXT NOT NULL DEFAULT '[]',
+    next_release TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_media_entries_rank ON media_entries (rank_position);
@@ -143,6 +144,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE media_entries ADD COLUMN season_ids TEXT NOT NULL DEFAULT '[]'")
         if "seasons" not in columns:
             conn.execute("ALTER TABLE media_entries ADD COLUMN seasons TEXT NOT NULL DEFAULT '[]'")
+        if "next_release" not in columns:
+            conn.execute("ALTER TABLE media_entries ADD COLUMN next_release TEXT")
         for key, value in DEFAULT_SETTINGS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)",
