@@ -394,9 +394,10 @@ def test_ongoing_manga_enriches_chapters_and_preserves_a_manual_next_date(client
                 page = "全<!-- -->120<!-- -->話をアプリで見る"
             else:
                 page = (
-                    '<li data-episode-no="92"><span class="date">'
+                    '<li data-episode-no="93"><span class="subj"><span>Episode 92</span></span><span class="date">'
                     + tomorrow.strftime("%b %d, %Y")
-                    + '</span></li><li data-episode-no="91"></li>'
+                    + '</span></li><li data-episode-no="92"><span class="subj">Season 1 Afterword</span></li>'
+                    + '<li data-episode-no="91"><span class="subj"><span>Episode 91 (Season 1 Finale)</span></span></li>'
                 )
             return httpx.Response(200, text=page, request=httpx.Request("GET", url))
 
@@ -406,12 +407,23 @@ def test_ongoing_manga_enriches_chapters_and_preserves_a_manual_next_date(client
     assert first["next_release"]["date"] == tomorrow.date().isoformat()
     assert first["next_release"]["provider"] == "WEBTOON (English)"
     second = client.post("/api/entries", json={"anilist_id": 25}).json()
-    assert second["latest_aired_unit"] == 120 and second["next_release"]["date"] is None
+    assert second["latest_aired_unit"] is None and second["next_release"]["date"] is None
+    assert second["next_release"]["listed_releases"] == 120
+
+    previous_release = {"kind": "chapter", "provider": "WEBTOON (English)"}
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE media_entries SET latest_aired_unit = 92, progress = 42, next_release = ? WHERE id = ?",
+            (json.dumps(previous_release), first["id"]),
+        )
+    assert entries.get_entry(first["id"])["latest_aired_unit"] is None
 
     override = (tomorrow + timedelta(days=7)).date().isoformat()
     client.patch(f"/api/entries/{first['id']}", json={"next_chapter_date": override}).raise_for_status()
     assert client.post("/api/sync/anilist").json()["updated"] == 2
-    assert entries.get_entry(first["id"])["next_release"]["date"] == override
+    refreshed = entries.get_entry(first["id"])
+    assert refreshed["next_release"]["date"] == override
+    assert (refreshed["latest_aired_unit"], refreshed["progress"]) == (91, 42)
 
 
 def test_legacy_entry_auto_enriches_on_first_list(client, monkeypatch):

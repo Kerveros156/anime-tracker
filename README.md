@@ -16,7 +16,7 @@ Check for app updates under **Settings → Updates**. Your saved data stays in p
 - **Status** shows titles you’re watching or reading and lets you update progress. Linked seasons, story-continuation movies, and main-story specials share one checklist. OVAs stay separate.
 - **Home** lets you ask about your list or update it through local AI chat. **Recommendations** suggests titles from AniList based on your rankings and notes.
 
-For ongoing manga, Tracker checks linked English WEBTOON and Japanese GANMA! listings for released chapters. You can enter a chapter count or confirmed next date in a title’s details. **Settings → Refresh AniList Data** updates metadata for saved titles.
+For ongoing manga, Tracker shows numbered releases and upcoming dates when it can verify them on a linked publisher page. Publisher listing totals are labeled separately. **Settings → Refresh AniList Data** updates saved titles.
 
 ### Romance rankings
 

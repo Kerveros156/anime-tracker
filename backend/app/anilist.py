@@ -1289,7 +1289,7 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
     if publisher is None:
         return
     provider, url = publisher
-    cache_key = f"manga-chapters:v1:{media['anilist_id']}:{url}"
+    cache_key = f"manga-chapters:v2:{media['anilist_id']}:{url}"
     cached, fresh = _cache_get(cache_key)
     if force_refresh or not fresh:
         try:
@@ -1297,9 +1297,9 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
                 url, timeout=5.0, follow_redirects=False, headers={"Accept": "text/html"},
             )
             response.raise_for_status()
-            latest, date_text = manga_releases.parse_chapter_listing(provider, response.text)
-            if latest is not None or date_text is not None:
-                cached = {"latest": latest, "date": date_text}
+            latest, date_text, listed_releases = manga_releases.parse_chapter_listing(provider, response.text)
+            if latest is not None or date_text is not None or listed_releases is not None:
+                cached = {"latest": latest, "date": date_text, "listed_releases": listed_releases}
                 _cache_set(cache_key, cached, MEDIA_TTL_SECONDS)
         except httpx.HTTPError:
             pass
@@ -1311,6 +1311,8 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
         "kind": "chapter", "label": "Next chapter",
         "date": cached.get("date"), "date_precision": "day" if cached.get("date") else None,
         "provider": provider, "provider_url": url,
+        "latest_numbered_chapter": cached.get("latest"),
+        "listed_releases": cached.get("listed_releases"),
     }
 
 

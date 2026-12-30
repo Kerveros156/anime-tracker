@@ -128,6 +128,19 @@ def row_to_entry(
         data["next_release"] = raw_release
     else:
         data["next_release"] = None
+    release = data["next_release"]
+    if (
+        data["media_type"] == "MANGA"
+        and release
+        and release.get("provider") in ("WEBTOON (English)", "GANMA! (Japanese)")
+        and "latest_numbered_chapter" not in release
+    ):
+        # Older builds saved the publisher's listing index as the chapter number.
+        if release["provider"] == "GANMA! (Japanese)":
+            release["listed_releases"] = data.get("latest_aired_unit")
+        data["latest_aired_unit"] = data.get("total_units")
+        release["date"] = None
+        release["date_precision"] = None
     if data["media_type"] == "MANGA" and data.get("next_chapter_date"):
         data["next_release"] = {
             **(data["next_release"] or {}),
@@ -1162,9 +1175,10 @@ def _write_refreshed_media(
     latest_aired_unit = media.get("latest_aired_unit")
     release_json = json.dumps(media.get("next_release"), ensure_ascii=False)
     if existing.get("media_type") == "MANGA" and media.get("status") != "FINISHED":
-        latest_aired_unit = max(latest_aired_unit or 0, existing.get("latest_aired_unit") or 0) or None
         if media.get("next_release") is None:
             release_json = row["next_release"]
+            if latest_aired_unit is None:
+                latest_aired_unit = row["latest_aired_unit"]
     conn.execute(
         """
         UPDATE media_entries SET
@@ -1243,9 +1257,6 @@ async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[d
     ]
     if not pending:
         return items
-    _manga_metadata_checked.update(
-        _refresh_fail_key(entry["id"]) for entry in pending if entry["media_type"] == "MANGA"
-    )
 
     ids = [int(entry["anilist_id"]) for entry in pending]
     try:
@@ -1270,4 +1281,7 @@ async def list_entries_with_legacy_sync(media_type: str | None = None) -> list[d
                 continue
             _write_refreshed_media(conn, entry["id"], anilist_id, media, now)
             changed = True
+    _manga_metadata_checked.update(
+        _refresh_fail_key(entry["id"]) for entry in pending if entry["media_type"] == "MANGA"
+    )
     return list_entries(media_type) if changed else items

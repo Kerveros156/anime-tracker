@@ -15,7 +15,7 @@
 ; starting the app after installation (updates pass /launch=1 explicitly).
 
 #ifndef AppVersion
-  #define AppVersion "1.2.1"
+  #define AppVersion "1.2.2"
 #endif
 
 #define ProjectRoot AddBackslash(SourcePath) + ".."
