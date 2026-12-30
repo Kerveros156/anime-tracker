@@ -44,6 +44,8 @@ jobs:
       - name: Check out source
         if: steps.check.outputs.skip != 'true'
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         if: steps.check.outputs.skip != 'true'
@@ -80,13 +82,44 @@ jobs:
           Get-ChildItem packaging\release | Select-Object Name, Length
           Get-Content packaging\release\SHA256SUMS.txt
 
+      - name: Write in-app release notes
+        if: steps.check.outputs.skip != 'true'
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git fetch --tags --force
+          $prev = git describe --tags --abbrev=0 "$($env:TAG)^" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $prev) {
+            $commits = (git log --pretty=format:"- %s" "$prev..$($env:TAG)" 2>$null) -join "`n"
+          } else {
+            $commits = (git log --pretty=format:"- %s" -n 20 $env:TAG 2>$null) -join "`n"
+          }
+          if (-not $commits) { $commits = "- Maintenance release." }
+          $sums = (Get-Content packaging\release\SHA256SUMS.txt -Raw).Trim()
+          $notes = @(
+            "## What's new in $($env:TAG)"
+            ""
+            $commits
+            ""
+            "## Install (Windows)"
+            ""
+            "Download ``AnimeTracker-Setup.exe`` below and run it. No admin rights are needed - it installs per-user and adds a Start Menu shortcut. If Ollama or the WebView2 Runtime is missing, setup installs them automatically. On first launch, pick an AI model (Small / Medium / Large) in the built-in model picker."
+            ""
+            "**SHA-256:** ``$sums``"
+            ""
+          ) -join "`n"
+          $notesPath = Join-Path $PWD "packaging\release\RELEASE_NOTES.md"
+          [System.IO.File]::WriteAllText($notesPath, $notes, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host $notes
+
       - name: Publish GitHub Release
         if: steps.check.outputs.skip != 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_name }}
           name: Anime Tracker ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: packaging/release/RELEASE_NOTES.md
           fail_on_unmatched_files: true
           files: |
             packaging/release/AnimeTracker-Setup.exe

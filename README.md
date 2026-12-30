@@ -172,10 +172,11 @@ installed into `.tools\innosetup` automatically. Output:
   install time, so the setup itself stays small).
 - `packaging\release\SHA256SUMS.txt` — `<sha256>  AnimeTracker-Setup.exe`.
 
-Pushing a `v*` tag (for example `v1.1.1`) runs `.github/workflows/release.yml`, which builds
-the installer on a clean `windows-latest` runner and publishes it to GitHub Releases. If a
-release for the tag already has an `AnimeTracker-Setup.exe` asset, the workflow leaves it
-untouched.
+Pushing a `v*` tag (for example `v1.1.2`) runs `.github/workflows/release.yml`, which builds
+the installer on a clean `windows-latest` runner, generates the changelog from commits since
+the previous tag and publishes both to GitHub Releases. The changelog is shown directly in
+the app's update dialog, so users don't need to open GitHub to read it. If a release for the
+tag already has an `AnimeTracker-Setup.exe` asset, the workflow leaves it untouched.
 
 ### Tests
 
