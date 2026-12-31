@@ -1677,6 +1677,52 @@ def test_push_overlay_retries_until_page_agent_confirms(tmp_path):
     assert len(calls) == 4
     assert "__atSetOverlay" in calls[-1]
 
+def test_worker_wakes_promptly_on_actions_snapshots_and_nav(tmp_path):
+    import logging
+    from types import SimpleNamespace
+
+    import tracking_browser
+
+    browser = tracking_browser.ManagedBrowser(
+        api_base="http://127.0.0.1:9",
+        session_id="s1",
+        data_dir=tmp_path,
+        logger_=logging.getLogger("test.tracking_browser"),
+    )
+    assert not browser._wake.is_set()
+
+    browser._on_message(
+        None,
+        SimpleNamespace(WebMessageAsJson=json.dumps({"at": 1, "type": "action", "action": "next_unit", "value": 2})),
+    )
+    assert browser._wake.is_set()
+    with browser._lock:
+        assert browser._actions == [{"action": "next_unit", "value": 2}]
+    browser._wake.clear()
+
+    browser._on_navigation_completed(None, SimpleNamespace())
+    assert browser._wake.is_set()
+    browser._wake.clear()
+
+    snapshot = {
+        "at": 1,
+        "type": "snapshot",
+        "top": True,
+        "frameId": "f1",
+        "docId": "d1",
+        "href": "https://weebcentral.com/series/abc",
+        "title": "Series",
+        "facts": {},
+        "videos": [],
+    }
+    browser._on_message(None, SimpleNamespace(WebMessageAsJson=json.dumps(snapshot)))
+    assert browser._wake.is_set()
+
+    agent = tracking_browser.build_agent_js()
+    assert "DOMContentLoaded" in agent
+    assert "setTimeout(tick, 180)" in agent
+
+
 def test_combined_page_multi_row_cumulative_numbering_maps_each_season(client, tracking_env):
     enable(client)
     base_seasons = [

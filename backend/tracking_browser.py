@@ -1043,6 +1043,16 @@ AGENT_JS_TEMPLATE = r"""
     } catch (e) {}
   };
   tick();
+  // Server-rendered pages (and SPAs once their shell is parsed) are ready
+  // much sooner than the regular poll; tick on load events and a couple of
+  // early checkpoints so facts/actions reach the app without a full second of
+  // dead time.  Calls are cheap and the host coalesces bursts.
+  try {
+    document.addEventListener('DOMContentLoaded', () => { tick(); setTimeout(tick, 180); });
+    window.addEventListener('load', () => tick());
+    setTimeout(tick, 180);
+    setTimeout(tick, 480);
+  } catch (e) {}
   setInterval(tick, 900);
 })();
 """
@@ -1119,6 +1129,8 @@ class ManagedBrowser:
         self._top_doc_id = ""
         self._filters = adblock.load_filters(self.adblock_dir, download=False)
         self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._pending_flush = False
         self._fatal: str | None = None
         self._client = None
 
@@ -1273,6 +1285,7 @@ class ManagedBrowser:
             self._snapshots.clear()
 
     def _on_navigation_completed(self, sender, args) -> None:
+        self._wake.set()
         if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
             try:
                 self.log.info(
@@ -1427,6 +1440,7 @@ class ManagedBrowser:
             if action:
                 with self._lock:
                     self._actions.append({"action": action, "value": data.get("value")})
+                self._wake.set()
             return
         if kind == "snapshot":
             if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
@@ -1477,6 +1491,7 @@ class ManagedBrowser:
                     for other in list(self._snapshots):
                         if other != frame_id:
                             self._snapshots.pop(other, None)
+            self._wake.set()
             return
 
     def _current_snapshots(self) -> tuple[list[dict], int]:
@@ -1600,7 +1615,7 @@ class ManagedBrowser:
                         break
                 except Exception:
                     pass
-                time.sleep(0.2)
+                time.sleep(0.1)
             if browser is None:
                 raise RuntimeError("WebView2 window did not initialize.")
             self._browser = browser
@@ -1615,18 +1630,15 @@ class ManagedBrowser:
                     self.log.debug("Attach invoke failed: %s", exc)
                 if self._attached:
                     break
-                time.sleep(0.25)
+                time.sleep(0.1)
             if not self._attached:
                 raise RuntimeError("Microsoft Edge WebView2 did not become ready.")
 
             # pywebview's WebView2-ready callback may run just after our first
-            # attach and re-subscribe its own handlers; detach once more.
-            time.sleep(1.0)
-            if not self._stop.is_set():
-                try:
-                    self._invoke(self._detach_pywebview)
-                except Exception:
-                    pass
+            # attach and re-subscribe its own handlers; detach once more once
+            # it has had time to run, without stalling the first navigation.
+            redetach_at = time.time() + 1.0
+            redetached = False
 
             failures = 0
             last_observe = 0.0
@@ -1635,11 +1647,28 @@ class ManagedBrowser:
                 if _window_closed(window):
                     break
                 now = time.time()
+                if not redetached and now >= redetach_at:
+                    redetached = True
+                    try:
+                        self._invoke(self._detach_pywebview)
+                    except Exception:
+                        pass
+                if self._wake.is_set():
+                    self._wake.clear()
+                    self._pending_flush = True
                 with self._lock:
                     has_actions = bool(self._actions)
                     blocked = self._blocked
-                due = has_actions or (now - last_observe >= 0.75) or (blocked != last_blocked)
+                # Post promptly when a page reports new facts/actions, rate
+                # limited so bursts of frame snapshots coalesce into one call.
+                due = (
+                    has_actions
+                    or (now - last_observe >= 0.75)
+                    or (blocked != last_blocked)
+                    or (self._pending_flush and now - last_observe >= 0.15)
+                )
                 if due:
+                    self._pending_flush = False
                     action_payload = self._next_action()
                     snapshots, blocked_now = self._current_snapshots()
                     last_observe = time.time()
@@ -1668,7 +1697,7 @@ class ManagedBrowser:
                                 self._last_nav_seq = seq
                                 self._navigate(url)
                         self._push_overlay(result.get("overlay"))
-                time.sleep(0.12)
+                self._wake.wait(0.05 if self._pending_flush else 0.12)
         except Exception as exc:
             self._fatal = str(exc)
             self.log.exception("Managed browser failed")

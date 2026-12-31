@@ -210,7 +210,7 @@ export default function App() {
   const handleTrackEntry = useCallback(
     async (entry) => {
       if (!entry) return
-      if (tracking?.state !== 'enabled') {
+      if (tracking && tracking.state !== 'enabled') {
         notify('Turn on Watch/Read tracking in Settings first.', 'info')
         return
       }
@@ -224,7 +224,7 @@ export default function App() {
         endTrackingAction()
       }
     },
-    [applyTrackingStatus, beginTrackingAction, endTrackingAction, notify, tracking?.state],
+    [applyTrackingStatus, beginTrackingAction, endTrackingAction, notify, tracking],
   )
 
   const handleCloseTracking = useCallback(async () => {

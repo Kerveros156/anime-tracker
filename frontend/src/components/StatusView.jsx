@@ -292,7 +292,7 @@ function StatusCard({
               <button
                 type="button"
                 onClick={() => onTrack?.(entry)}
-                disabled={busy || trackOpen}
+                disabled={busy || Boolean(trackingBusy)}
                 title={`Open “${entry.title}” in the managed browser at ${units.short} ${nextUnit}`}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] border-brand-700/45 bg-brand-500 px-3 text-[12px] font-semibold text-brand-fg shadow-xs transition-all hover:bg-brand-600 active:translate-x-px active:translate-y-px disabled:cursor-not-allowed disabled:opacity-55"
               >
