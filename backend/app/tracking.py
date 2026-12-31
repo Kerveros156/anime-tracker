@@ -835,8 +835,13 @@ def _session_summary(session: dict[str, Any] | None) -> dict[str, Any] | None:
         "current_label": current.get("label") if current else None,
         "progress": session.get("progress"),
         "total_units": session.get("total_units"),
-        "linked": session.get("link") is not None,
-        "link": session.get("link"),
+        "linked": session.get("link") is not None and not bool((session.get("link") or {}).get("pending")),
+        "link_pending": bool((session.get("link") or {}).get("pending")),
+        "link": (
+            None
+            if (session.get("link") or {}).get("pending")
+            else session.get("link")
+        ),
         "page_url": (session.get("page") or {}).get("url"),
         "page_title": (session.get("page") or {}).get("title"),
         "blocked_count": int(session.get("blocked_count") or 0),
@@ -1075,6 +1080,10 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         "search_query": entry["title"],
         "season": None,
         "season_offset": 0,
+        "site_number_offset": 0,
+        "pending_candidate": None,
+        "rejected_candidates": [],
+        "search_rejected": False,
         "caught_up": caught_up,
         "caught_up_prompted": None,
     }
@@ -1258,7 +1267,38 @@ def _is_confident(ranked: list[dict[str, Any]]) -> bool:
     return top - second >= CONFIRM_GAP
 
 
-def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) -> dict[str, Any]:
+def _local_unit_number(session: dict[str, Any], site_number: int | float | None) -> int:
+    """Translate a site episode number to the season-local episode number."""
+
+    if site_number is None:
+        return 0
+    number = int(float(site_number))
+    offset = int(session.get("site_number_offset") or 0)
+    if session.get("source") == ANIME_SOURCE and offset > 0 and number - offset > 0:
+        return number - offset
+    return number
+
+
+def _candidate_navigate_url(session: dict[str, Any], candidate: dict[str, Any]) -> str:
+    url = str(candidate.get("series_url") or candidate.get("url") or "")
+    if session.get("source") == ANIME_SOURCE:
+        target = max(1, int(session.get("target_unit") or 1))
+        if session.get("caught_up"):
+            matched = _match_season_row(session.get("season_rows") or [], candidate.get("title"))
+            if matched is not None:
+                local = int(matched.get("progress") or 0)
+                if local <= 0:
+                    local = int(matched.get("episodes") or 1)
+                target = max(1, min(int(matched.get("episodes") or target), local))
+            else:
+                target = 1
+        return f"{url}#at-target={target}"
+    return url
+
+
+def _candidate_overlay(
+    session: dict[str, Any], ranked: list[dict[str, Any]], *, force_choice: bool = False
+) -> dict[str, Any]:
     source = session["source"]
     info = _source_info(source)
     top = ranked[0]
@@ -1272,7 +1312,7 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
     if top.get("match_note"):
         meta_bits.append(top["match_note"])
     meta = " · ".join(meta_bits)
-    if _is_confident(ranked):
+    if _is_confident(ranked) and not force_choice:
         body = f"Found on {info['label']}: {top['title']}"
         if meta:
             body += f" ({meta})"
@@ -1325,12 +1365,73 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
     else:
         title = f"Which one is “{session['entry_title']}”?"
         body = f"These matches came from {info['label']}. Pick the right series once — it will be remembered."
+    if force_choice and session.get("search_rejected"):
+        body = "That wasn't the right series. " + body
     return {
         "id": f"choose:{session['search_signature']}:{session['entry_id']}",
         "tone": "brand",
         "title": title,
         "body": body,
         "actions": actions,
+    }
+
+
+def _pending_link_overlay(
+    session: dict[str, Any],
+    link: dict[str, Any],
+    *,
+    started: bool = False,
+    note: str | None = None,
+) -> dict[str, Any]:
+    """Ask for confirmation after the candidate series has already been opened."""
+
+    info = _source_info(session["source"])
+    site_title = str(link.get("series_title") or session.get("entry_title") or "")
+    entry_title = str(session.get("entry_title") or "")
+    focus_title = str(session.get("focus_title") or entry_title)
+    parts = [f"Opened “{site_title}” on {info['label']}."]
+    if session.get("caught_up"):
+        parts.append(
+            f"“{entry_title}” is at {session.get('progress')}/{session.get('total_units') or '?'} "
+            f"(all caught up). Is this the right series to browse or rewatch?"
+        )
+    else:
+        if focus_title and focus_title != entry_title:
+            parts.append(f"This should be season “{focus_title}” for “{entry_title}”.")
+        if started:
+            target = int(session.get("target_unit") or 1)
+            parts.append(f"Opening {info['unit_word']} {target} automatically.")
+        parts.append("Is this the right series?")
+    if note:
+        parts.append(str(note))
+    return {
+        "id": f"confirm:{link.get('series_url')}:{session['entry_id']}",
+        "tone": "brand",
+        "title": "Is this the right series?",
+        "body": " ".join(parts),
+        "actions": [
+            {"id": "confirm_candidate", "value": 0, "label": "Yes, that's it", "primary": True},
+            {"id": "reject_candidate", "label": "No, choose another", "primary": False},
+        ],
+    }
+
+
+def _caught_up_overlay(session: dict[str, Any], series_title: str) -> dict[str, Any]:
+    info = _source_info(session["source"])
+    season = session.get("season")
+    season_title = str(season.get("title") or "") if isinstance(season, dict) else ""
+    where = f" on “{series_title}”" if series_title else ""
+    season_note = f" This page is for “{season_title}”." if season_title and season_title != series_title else ""
+    return {
+        "id": f"caught-up:{session['entry_id']}:{session.get('link', {}).get('series_key') if isinstance(session.get('link'), dict) else ''}",
+        "tone": "success",
+        "title": "You're all caught up",
+        "body": (
+            f"“{session['entry_title']}” is at {session.get('progress')}/{session.get('total_units') or '?'}."
+            f"{season_note} Browse {info['unit_many']}{where} to rewatch or read; "
+            "your progress is already complete."
+        ),
+        "actions": [{"id": "dismiss", "label": "Browse episodes", "primary": True}],
     }
 
 
@@ -1542,10 +1643,37 @@ def _normalize_units(source: str, raw_units: list[dict[str, Any]] | None) -> lis
     return units
 
 
-def _pick_target_unit(units: list[dict[str, Any]], target: int) -> dict[str, Any] | None:
+def _site_number_offset(source: str, units: list[dict[str, Any]], *, current: int = 0) -> int:
+    """How much a site's episode numbers are shifted from season-local numbers.
+
+    Some AnimePahe seasons continue numbering from the previous season (for
+    example season 2 listed as Episodes 26-37).  When the first page of a
+    series starts above 1, treat the first episode as local episode 1 so the
+    app's cumulative/local targets still map onto the right tile.
+    """
+
+    if source != ANIME_SOURCE:
+        return 0
+    numbers: list[int] = []
+    for unit in units or []:
+        value = unit.get("number")
+        if isinstance(value, (int, float)) and math.isfinite(float(value)) and int(value) >= 0:
+            numbers.append(int(value))
+    if not numbers:
+        return max(0, int(current or 0))
+    minimum = min(numbers)
+    return minimum - 1 if minimum > 1 else 0
+
+
+def _pick_target_unit(
+    units: list[dict[str, Any]], target: int, offset: int = 0
+) -> dict[str, Any] | None:
     if not units:
         return None
     by_number = {int(unit["number"]): unit for unit in units if unit["number"] is not None}
+    wanted = int(target) + max(0, int(offset or 0))
+    if wanted in by_number:
+        return by_number[wanted]
     if target in by_number:
         return by_number[target]
     if target <= 1:
@@ -1553,6 +1681,13 @@ def _pick_target_unit(units: list[dict[str, Any]], target: int) -> dict[str, Any
         if ordered:
             return min(ordered, key=lambda unit: int(unit["number"]))
         return units[0]
+    return None
+
+
+def _pick_unit_by_number(units: list[dict[str, Any]], wanted: int) -> dict[str, Any] | None:
+    for unit in units or []:
+        if unit.get("number") is not None and int(unit["number"]) == int(wanted):
+            return unit
     return None
 
 
@@ -1583,6 +1718,10 @@ def _handle_action(session: dict[str, Any], action: str, value: Any) -> None:
         _set_overlay(session, None)
         return
     if action == "confirm_candidate":
+        link = session.get("link")
+        if isinstance(link, dict) and link.get("pending"):
+            _persist_pending_link(session)
+            return
         candidates = session.get("candidates") or []
         try:
             candidate = candidates[int(value or 0)]
@@ -1597,6 +1736,9 @@ def _handle_action(session: dict[str, Any], action: str, value: Any) -> None:
         except (IndexError, ValueError):
             return
         _link_from_candidate(session, candidate)
+        return
+    if action == "reject_candidate":
+        _reject_pending_candidate(session)
         return
     if action == "link_current_series":
         page_series = session.get("page_series")
@@ -1632,7 +1774,11 @@ def _start_next_season(session: dict[str, Any]) -> None:
     session["target_unit"] = max(1, min(int(row["episodes"]), target - int(row["offset"])))
     session["season"] = row
     session["season_offset"] = int(row["offset"])
+    session["site_number_offset"] = 0
     session["link"] = None
+    session["pending_candidate"] = None
+    session["rejected_candidates"] = []
+    session["search_rejected"] = False
     session["page_series"] = None
     session["page_unit"] = None
     session["units"] = []
@@ -1680,6 +1826,10 @@ def _link_series(
         )
         return
     session["link"] = link
+    session["pending_candidate"] = None
+    session["rejected_candidates"] = []
+    session["search_rejected"] = False
+    session["site_number_offset"] = 0
     session["unit_resolved_for"] = None
     session["units"] = []
     session["page_series"] = None
@@ -1708,6 +1858,91 @@ def _link_series(
         _queue_navigate(session, _series_navigate_url(session, link))
 
 
+def _persist_pending_link(session: dict[str, Any], *, quiet: bool = False) -> None:
+    """Save a provisionally-opened candidate once the user confirms it."""
+
+    link = session.get("link")
+    if not isinstance(link, dict) or not link.get("pending"):
+        return
+    try:
+        saved = upsert_link(
+            session["entry_id"], session["source"], link["series_url"], link.get("series_title")
+        )
+    except Exception as exc:
+        _set_overlay(
+            session,
+            {
+                "id": f"link-error:{uuid.uuid4().hex[:8]}",
+                "tone": "warn",
+                "title": "Could not link that series",
+                "body": str(getattr(exc, "message", exc)),
+                "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+            },
+        )
+        return
+    session["link"] = saved
+    session["rejected_candidates"] = []
+    session["search_rejected"] = False
+    session["revision"] = int(session.get("revision") or 0) + 1
+    _bind_season_to_link(session, saved)
+    if quiet:
+        return
+    key = saved["series_key"]
+    if session.get("caught_up"):
+        session["phase"] = "linked"
+        session["phase_text"] = "All caught up — browse episodes or rewatch."
+        session["caught_up_prompted"] = key
+        _set_overlay(session, _caught_up_overlay(session, str(saved.get("series_title") or "")))
+        return
+    info = _source_info(session["source"])
+    current = session.get("current_unit")
+    if isinstance(current, dict) and current.get("label"):
+        detail = f"Saved for “{session['entry_title']}”. Now tracking {current['label']}."
+    else:
+        target = int(session.get("target_unit") or 1)
+        detail = f"Saved for “{session['entry_title']}”. Looking for {info['unit_word']} {target}."
+    _show_toast(
+        session,
+        f"Linked to “{saved.get('series_title') or session['entry_title']}”",
+        detail,
+        2600,
+    )
+
+
+def _reject_pending_candidate(session: dict[str, Any]) -> None:
+    """The auto-opened candidate was wrong: go back and let the user choose."""
+
+    link = session.get("link")
+    if not isinstance(link, dict) or not link.get("pending"):
+        return
+    rejected = session.setdefault("rejected_candidates", [])
+    if link.get("series_url") and link["series_url"] not in rejected:
+        rejected.append(link["series_url"])
+    info = _source_info(session["source"])
+    session["link"] = None
+    session["pending_candidate"] = None
+    session["search_rejected"] = True
+    session["candidates"] = []
+    session["search_signature"] = None
+    session["search_dismissed_signature"] = None
+    session["links_prompted"] = None
+    session["units"] = []
+    session["unit_resolved_for"] = None
+    session["page_series"] = None
+    session["page_unit"] = None
+    session["current_unit"] = None
+    session["season"] = None
+    session["season_offset"] = 0
+    session["site_number_offset"] = 0
+    session["phase"] = "searching"
+    session["phase_text"] = (
+        f"Searching {info['label']} for “{session.get('focus_title') or session['entry_title']}”…"
+    )
+    session["revision"] = int(session.get("revision") or 0) + 1
+    _set_overlay(session, None)
+    _queue_navigate(session, _search_url(session))
+
+
 def _go_to_next_unit(session: dict[str, Any], value: Any) -> None:
     units = session.get("units") or []
     current = session.get("current_unit") or {}
@@ -1715,12 +1950,15 @@ def _go_to_next_unit(session: dict[str, Any], value: Any) -> None:
         wanted = int(value)
     except (TypeError, ValueError):
         wanted = int(current.get("number") or 0) + 1
-    unit = _pick_target_unit(units, wanted)
+    unit = _pick_unit_by_number(units, wanted)
+    if unit is None:
+        unit = _pick_target_unit(units, wanted, 0)
     if unit:
-        session["target_unit"] = wanted
+        local = _local_unit_number(session, unit.get("number")) if session.get("source") == ANIME_SOURCE else wanted
+        session["target_unit"] = max(1, local)
         session["unit_resolved_for"] = None
         session["phase"] = "resolving"
-        session["phase_text"] = f"Opening {unit['label']}…"
+        session["phase_text"] = f"Opening {_unit_label(session, local, None)}…"
         _set_overlay(session, None)
         _queue_navigate(session, unit["url"])
 
@@ -1739,7 +1977,9 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
             page_series = {
                 "url": parsed[1],
                 "key": parsed[0],
-                "title": _clean_site_title(series_fact.get("title") or page_unit.get("seriesTitle") or ""),
+                "title": _clean_site_title(
+                    series_fact.get("title") or (page_unit or {}).get("seriesTitle") or ""
+                ),
             }
     elif page_unit and page_unit.get("seriesUrl"):
         parsed = _canonical_series_url(source, page_unit["seriesUrl"])
@@ -1750,7 +1990,46 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
                 "title": _clean_site_title(page_unit.get("seriesTitle") or ""),
             }
     if page_series:
+        pending = session.get("pending_candidate")
+        if pending and (
+            pending.get("series_key") == page_series["key"]
+            or pending.get("series_url") == page_series["url"]
+        ):
+            # The confident match was opened first; ask for confirmation on the
+            # opened series page instead of before navigating to it.
+            provisional = {
+                "id": None,
+                "entry_id": session["entry_id"],
+                "source": source,
+                "series_key": page_series["key"],
+                "series_url": page_series["url"],
+                "series_title": page_series["title"] or pending.get("title") or "",
+                "pending": True,
+            }
+            session["pending_candidate"] = None
+            session["page_series"] = page_series
+            session["page_unit"] = None
+            session["units"] = []
+            session["unit_resolved_for"] = None
+            session["site_number_offset"] = 0
+            session["link"] = provisional
+            _bind_season_to_link(session, provisional)
+            session["revision"] = int(session.get("revision") or 0) + 1
+            session["phase"] = "resolving"
+            session["phase_text"] = (
+                f"Opening “{provisional['series_title'] or page_series['title']}” on {info['label']}…"
+            )
+            return
+        if pending:
+            session["pending_candidate"] = None
         session["page_series"] = page_series
+        if session.get("search_rejected") and page_series["url"] in (session.get("rejected_candidates") or []):
+            # The browser is still on the rejected candidate for a moment while
+            # navigating back to search; don't flash a "link this series?" prompt.
+            _set_overlay(session, None)
+            session["phase"] = "searching"
+            session["phase_text"] = f"Searching {info['label']} for “{session.get('focus_title') or session['entry_title']}”…"
+            return
         overlay_id = f"link-page:{page_series['url']}"
         if session.get("links_prompted") != overlay_id and (session.get("overlay") or {}).get("id") != overlay_id:
             title = page_series["title"] or "this series"
@@ -1783,34 +2062,53 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
         )
         if signature != session.get("search_signature"):
             session["search_signature"] = signature
-            ranked = _rank_candidates(session, raw_candidates)
+            ranked_all = _rank_candidates(session, raw_candidates)
+            rejected = set(session.get("rejected_candidates") or [])
+            ranked = [candidate for candidate in ranked_all if candidate["url"] not in rejected]
             session["candidates"] = ranked
             session["search_dismissed_signature"] = None
             if session.get("links_prompted") not in (None, f"link-page:{session.get('page_series', {}).get('url') if session.get('page_series') else ''}"):
                 session["links_prompted"] = None
             if ranked:
-                overlay = _candidate_overlay(session, ranked)
+                if (
+                    _is_confident(ranked)
+                    and not session.get("search_rejected")
+                    and session.get("pending_candidate") is None
+                ):
+                    candidate = ranked[0]
+                    session["pending_candidate"] = candidate
+                    session["phase"] = "resolving"
+                    session["phase_text"] = f"Opening “{candidate['title']}” on {info['label']}…"
+                    _set_overlay(session, None)
+                    _queue_navigate(session, _candidate_navigate_url(session, candidate))
+                    return
+                overlay = _candidate_overlay(session, ranked, force_choice=bool(session.get("search_rejected")))
                 _set_overlay(session, overlay)
-                if _is_confident(ranked):
-                    session["phase"] = "confirming"
-                    session["phase_text"] = f"Found “{ranked[0]['title']}” on {info['label']}. Confirm to link it."
-                else:
-                    session["phase"] = "confirming"
-                    session["phase_text"] = "Pick the right series from the matches."
+                session["phase"] = "confirming"
+                session["phase_text"] = "Pick the right series from the matches."
             else:
                 error = bool(facts.get("searchError"))
                 query_label = str(session.get("focus_title") or session.get("entry_title") or "")
+                title_text = "No matches found automatically" if not error else "Search needs one more step"
+                body_text = (
+                    f"Couldn't find “{query_label}” through the {info['label']} search. "
+                    f"Use the search box in this window (it is filled in for you) and open the right series page. "
+                    "Anime Tracker will ask before linking it."
+                )
+                if session.get("search_rejected") and not error:
+                    title_text = "That wasn't the right one"
+                    body_text = (
+                        f"We couldn't find another match for “{query_label}”. "
+                        f"Use the search box in this window (it is filled in for you) and open the right series page. "
+                        "Anime Tracker will ask before linking it."
+                    )
                 _set_overlay(
                     session,
                     {
                         "id": f"no-results:{signature}",
                         "tone": "warn",
-                        "title": "No matches found automatically" if not error else "Search needs one more step",
-                        "body": (
-                            f"Couldn't find “{query_label}” through the {info['label']} search. "
-                            f"Use the search box in this window (it is filled in for you) and open the right series page. "
-                            "Anime Tracker will ask before linking it."
-                        ),
+                        "title": title_text,
+                        "body": body_text,
                         "actions": [{"id": "dismiss", "label": "Got it", "primary": True}],
                     },
                 )
@@ -1836,6 +2134,7 @@ def _process_linked(
     info = _source_info(source)
     link = session["link"]
     link_key = link["series_key"]
+    pending = bool(link.get("pending"))
     series_fact = facts.get("series") if isinstance(facts.get("series"), dict) else None
     page_unit = facts.get("pageUnit") if isinstance(facts.get("pageUnit"), dict) else None
 
@@ -1844,6 +2143,14 @@ def _process_linked(
         fact_key = parsed[0] if parsed else str(series_fact.get("key"))
         fact_url = parsed[1] if parsed else link["series_url"]
         if fact_key != link_key:
+            if pending:
+                session["link"] = None
+                session["page_series"] = None
+                session["units"] = []
+                session["unit_resolved_for"] = None
+                session["site_number_offset"] = 0
+                _process_unlinked(session, href, facts, top)
+                return
             page_series = {"url": fact_url, "key": fact_key, "title": _clean_site_title(series_fact.get("title") or "")}
             session["page_series"] = page_series
             _set_overlay(
@@ -1873,7 +2180,26 @@ def _process_linked(
         units = _normalize_units(source, facts.get("units") if isinstance(facts.get("units"), list) else [])
         session["units"] = units
         session["page_unit"] = None
+        session["site_number_offset"] = _site_number_offset(
+            source, units, current=int(session.get("site_number_offset") or 0)
+        )
+        series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "")
         if not units:
+            if pending:
+                session["phase"] = "confirming"
+                session["phase_text"] = f"Opened “{series_title or session['entry_title']}” — confirm if it's right."
+                _set_overlay(
+                    session,
+                    _pending_link_overlay(
+                        session,
+                        link,
+                        note=(
+                            f"Couldn't list {info['unit_many']} automatically — pick the {info['unit_one']} "
+                            "on the page if it's right."
+                        ),
+                    ),
+                )
+                return
             _set_overlay(
                 session,
                 {
@@ -1888,33 +2214,35 @@ def _process_linked(
             session["phase_text"] = f"Opened the series page for “{session['entry_title']}”."
             return
         if session.get("caught_up"):
+            if pending:
+                session["phase"] = "confirming"
+                session["phase_text"] = f"Opened “{series_title or session['entry_title']}” — confirm if it's right."
+                _set_overlay(session, _pending_link_overlay(session, link, started=False))
+                return
             if session.get("caught_up_prompted") != link_key:
                 session["caught_up_prompted"] = link_key
-                series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "")
-                season = session.get("season")
-                season_title = str(season.get("title") or "") if isinstance(season, dict) else ""
-                where = f" on “{series_title}”" if series_title else ""
-                season_note = f" This page is for “{season_title}”." if season_title and season_title != series_title else ""
-                _set_overlay(
-                    session,
-                    {
-                        "id": f"caught-up:{session['entry_id']}:{link_key}",
-                        "tone": "success",
-                        "title": "You're all caught up",
-                        "body": (
-                            f"“{session['entry_title']}” is at {session.get('progress')}/{session.get('total_units') or '?'}."
-                            f"{season_note} Browse {info['unit_many']}{where} to rewatch or read; "
-                            "your progress is already complete."
-                        ),
-                        "actions": [{"id": "dismiss", "label": "Browse episodes", "primary": True}],
-                    },
-                )
+                _set_overlay(session, _caught_up_overlay(session, series_title))
             session["phase"] = "linked"
             session["phase_text"] = "All caught up — browse episodes or rewatch."
             return
         target = int(session.get("target_unit") or 1)
-        unit = _pick_target_unit(units, target)
+        offset = int(session.get("site_number_offset") or 0) if source == ANIME_SOURCE else 0
+        unit = _pick_target_unit(units, target, offset)
         if not unit:
+            if pending:
+                session["phase"] = "confirming"
+                session["phase_text"] = f"Opened “{series_title or session['entry_title']}” — confirm if it's right."
+                _set_overlay(
+                    session,
+                    _pending_link_overlay(
+                        session,
+                        link,
+                        note=(
+                            f"Couldn't find {info['unit_word']} {target} automatically — pick it on the page."
+                        ),
+                    ),
+                )
+                return
             season = session.get("season")
             season_note = f" ({season['title']})" if isinstance(season, dict) else ""
             _set_overlay(
@@ -1933,12 +2261,17 @@ def _process_linked(
             session["phase"] = "linked"
             session["phase_text"] = f"Opened the series page — pick your next {info['unit_one']}."
             return
-        resolved_signature = f"{link_key}:{target}:{len(units)}:{unit['url']}"
+        resolved_signature = f"{link_key}:{target}:{offset}:{len(units)}:{unit['url']}"
         if session.get("unit_resolved_for") != resolved_signature:
             session["unit_resolved_for"] = resolved_signature
-            session["phase_text"] = f"Opening {unit['label']}…"
-            _set_overlay(session, None)
+            if not pending:
+                session["phase_text"] = f"Opening {_unit_label(session, target, None)}…"
+                _set_overlay(session, None)
             _queue_navigate(session, unit["url"])
+        if pending:
+            session["phase"] = "confirming"
+            session["phase_text"] = f"Opened “{series_title or session['entry_title']}” — confirm if it's right."
+            _set_overlay(session, _pending_link_overlay(session, link, started=True))
         return
 
     if page_unit:
@@ -1954,6 +2287,14 @@ def _process_linked(
                 match = _ANIMEPAHE_PLAY_RE.match(href)
                 unit_key = match.group(1) if match else ""
         if unit_key and unit_key != link_key:
+            if pending:
+                session["link"] = None
+                session["page_series"] = None
+                session["units"] = []
+                session["unit_resolved_for"] = None
+                session["site_number_offset"] = 0
+                _process_unlinked(session, href, facts, top)
+                return
             session["phase"] = "linked"
             session["phase_text"] = "This page belongs to a different series — not updating your list."
             _set_overlay(
@@ -1971,6 +2312,8 @@ def _process_linked(
         return
 
     # Home/search page while a link exists: wait quietly.
+    if pending:
+        return
     session["phase"] = "linked"
     session["phase_text"] = f"Linked to “{link.get('series_title') or link['series_url']}”. Waiting for a {info['unit_one']} page."
     if (session.get("overlay") or {}).get("tone") not in ("success",):
@@ -1991,19 +2334,24 @@ def _process_unit_page(
         session["phase"] = "linked"
         session["phase_text"] = f"On a {info['unit_one']} page, but the {info['unit_one']} number wasn't detected."
         return
-    global_number = number + int(session.get("season_offset") or 0)
-    label = _unit_label(session, number, page_unit.get("label"))
+    site_number = number
+    local_number = _local_unit_number(session, site_number) if source == ANIME_SOURCE else site_number
+    if local_number <= 0:
+        local_number = site_number
+    global_number = local_number + int(session.get("season_offset") or 0)
+    fallback_label = page_unit.get("label") if local_number == site_number else None
+    label = _unit_label(session, local_number, fallback_label)
     now = time.monotonic()
     current = session.get("current_unit")
     visible = _snapshot_is_visible(top)
 
-    if not current or current.get("url") != href or int(current.get("number") or 0) != number:
+    if not current or current.get("url") != href or int(current.get("number") or 0) != site_number:
         # Leaving an episode via the site's next-episode button (or Next action)
         # confirms the previous episode, but skipping far ahead does not.
         if (
             current is not None
             and session["media_type"] == "ANIME"
-            and int(current.get("number") or 0) == number - 1
+            and int(current.get("number") or 0) == site_number - 1
             and not current.get("completed")
         ):
             _apply_progress(
@@ -2013,8 +2361,10 @@ def _process_unit_page(
                 reason="moved to next episode",
             )
             current["completed"] = True
+            if isinstance(session.get("link"), dict) and session["link"].get("pending"):
+                _persist_pending_link(session, quiet=True)
         session["current_unit"] = {
-            "number": number,
+            "number": site_number,
             "global_number": global_number,
             "label": label,
             "url": href,
@@ -2042,12 +2392,12 @@ def _process_unit_page(
         ):
             _apply_progress(session, global_number, label, reason="opened")
             current["completed"] = True
-            next_unit = _pick_target_unit(session.get("units") or [], number + 1)
+            next_unit = _pick_target_unit(session.get("units") or [], site_number + 1, 0)
             if next_unit is not None:
                 _set_overlay(
                     session,
                     {
-                        "id": f"next:{session['entry_id']}:{number}:{next_unit['url']}",
+                        "id": f"next:{session['entry_id']}:{site_number}:{next_unit['url']}",
                         "tone": "success",
                         "title": f"{label} marked as read",
                         "body": f"“{session['entry_title']}” is now at {session.get('progress')}/{session.get('total_units') or '?'}. Continue when you're ready.",
@@ -2095,22 +2445,31 @@ def _process_unit_page(
     if completed:
         _apply_progress(session, global_number, label, reason=reason)
         current["completed"] = True
-        next_unit = _pick_target_unit(session.get("units") or [], number + 1)
+        if isinstance(session.get("link"), dict) and session["link"].get("pending"):
+            _persist_pending_link(session, quiet=True)
+        offset = int(session.get("site_number_offset") or 0) if source == ANIME_SOURCE else 0
+        next_local = local_number + 1
+        next_unit = _pick_target_unit(session.get("units") or [], next_local, offset)
         next_season = (
             _next_season_row(session)
             if next_unit is None and not session.get("caught_up")
             else None
         )
         if next_unit is not None:
+            next_label = (
+                _unit_label(session, next_local, None)
+                if source == ANIME_SOURCE
+                else str(next_unit.get("label") or "")
+            )
             _set_overlay(
                 session,
                 {
-                    "id": f"next:{session['entry_id']}:{number}:{next_unit['url']}",
+                    "id": f"next:{session['entry_id']}:{site_number}:{next_unit['url']}",
                     "tone": "success",
                     "title": f"{label} watched",
                     "body": f"Saved “{session['entry_title']}” at {session.get('progress')}/{session.get('total_units') or '?'}. Continue when you're ready.",
                     "actions": [
-                        {"id": "next_unit", "value": int(next_unit["number"]) if next_unit.get("number") is not None else number + 1, "label": f"Watch next: {next_unit['label']}", "primary": True},
+                        {"id": "next_unit", "value": int(next_unit["number"]) if next_unit.get("number") is not None else site_number + 1, "label": f"Watch next: {next_label}", "primary": True},
                         {"id": "dismiss", "label": "Stay here", "primary": False},
                     ],
                 },
@@ -2119,7 +2478,7 @@ def _process_unit_page(
             _set_overlay(
                 session,
                 {
-                    "id": f"next-season:{session['entry_id']}:{number}:{next_season['index']}",
+                    "id": f"next-season:{session['entry_id']}:{site_number}:{next_season['index']}",
                     "tone": "success",
                     "title": f"{label} watched",
                     "body": (
@@ -2173,8 +2532,9 @@ def _process_snapshot(session: dict[str, Any], top: dict[str, Any], snapshots: l
 
     if session.get("link") is None:
         _process_unlinked(session, href, facts, top)
-    else:
-        _process_linked(session, href, facts, top, snapshots)
+        if session.get("link") is None:
+            return
+    _process_linked(session, href, facts, top, snapshots)
 
 
 def browser_observe(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:

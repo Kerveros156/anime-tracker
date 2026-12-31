@@ -486,36 +486,49 @@ AGENT_JS_TEMPLATE = r"""
     }
     return { units, lastPage: Number(data && data.last_page) || 1, empty: !items.length };
   };
-  // AnimePahe paginates releases 30 per page.  Only load the page window that
-  // contains the target episode (plus the following page for "next episode").
+  // AnimePahe paginates releases 30 per page.  Some seasons continue numbering
+  // from the previous season (e.g. Episodes 26-37 for a 12-episode season 2),
+  // so read page 1 first to learn the numbering offset before picking the page
+  // that holds the requested local episode.
   const fetchAnimeUnits = async (key, opts) => {
     opts = opts || {};
     const findSuffix = opts.findUrlSuffix ? String(opts.findUrlSuffix).toLowerCase() : '';
-    let page = 1;
-    let maxPage = 0;
-    if (findSuffix) {
-      maxPage = 50;
-    } else {
-      const target = Math.max(1, Number(opts.target) || 1);
-      page = Math.floor((target - 1) / 30) + 1;
-      maxPage = page + 1;
-    }
     const units = [];
-    let first = true;
-    while (page <= maxPage) {
-      if (!first) await sleep(300);
-      first = false;
-      const data = await fetchAnimePage(key, page);
-      const parsed = animeUnitsFromPage(data, key);
-      if (findSuffix) {
+    if (findSuffix) {
+      let page = 1;
+      const maxPage = 50;
+      let first = true;
+      while (page <= maxPage) {
+        if (!first) await sleep(300);
+        first = false;
+        const parsed = animeUnitsFromPage(await fetchAnimePage(key, page), key);
         const match = parsed.units.find((u) => u.url.toLowerCase().endsWith(findSuffix));
-        return match ? [match] : [];
+        if (match) return [match];
+        if (parsed.empty || page >= parsed.lastPage) break;
+        page += 1;
       }
+      return [];
+    }
+    const targetLocal = Math.max(1, Number(opts.target) || 1);
+    const firstParsed = animeUnitsFromPage(await fetchAnimePage(key, 1), key);
+    units.push(...firstParsed.units);
+    let offset = 0;
+    const nums = firstParsed.units
+      .map((u) => Number(u.number))
+      .filter((n) => Number.isFinite(n) && n >= 0);
+    if (nums.length) {
+      const minNum = Math.min(...nums);
+      if (minNum > 1) offset = minNum - 1;
+    }
+    const siteTarget = targetLocal + offset;
+    const targetPage = Math.floor((siteTarget - 1) / 30) + 1;
+    const lastPage = Math.max(1, Number(firstParsed.lastPage) || 1);
+    const maxPage = Math.min(lastPage, targetPage + 1);
+    for (let page = 2; page <= maxPage; page++) {
+      await sleep(300);
+      const parsed = animeUnitsFromPage(await fetchAnimePage(key, page), key);
       units.push(...parsed.units);
       if (parsed.empty) break;
-      if (page === 1 && maxPage === 2 && parsed.lastPage === 1) break;
-      if (page >= parsed.lastPage) break;
-      page += 1;
     }
     return units;
   };

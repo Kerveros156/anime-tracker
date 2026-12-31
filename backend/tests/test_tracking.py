@@ -245,31 +245,12 @@ def test_manga_search_link_read_and_undo(client, tracking_env, monkeypatch):
         session_id,
         top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
     )
-    assert result["session"]["phase"] == "confirming"
-    assert result["overlay"]["title"].startswith("Is this the right series")
-    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
-
-    # Dismissing the overlay keeps it hidden on the next snapshot.
-    result = observe(client, session_id, action={"action": "browse_site"})
+    # The confident match is opened first; confirmation is asked on the opened page.
     assert result["overlay"] is None
-    result = observe(client, session_id, top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}))
-    assert result["overlay"] is None
-
-    # Re-open by using the explicit link API, then resume from the series page.
-    response = client.post(
-        "/api/tracking/link",
-        json={"entry_id": entry["id"], "series_url": WEEB_SERIES_URL, "series_title": "One Piece"},
-    )
-    assert response.status_code == 200
-    # Opening again should navigate straight to the linked series (progress 0 -> chapter 1).
-    opened = open_tracking(client, entry["id"])
-    session_id = opened["active_session"]["id"]
-    series_page = observe(
-        client,
-        session_id,
-        top_snapshot("https://weebcentral.com/series/" + WEEB_SERIES_KEY + "/One-Piece", {}),
-    )
-    assert series_page["navigate"]["url"] == WEEB_SERIES_URL
+    assert result["session"]["phase"] == "resolving"
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"] == WEEB_SERIES_URL
+    assert client.get("/api/tracking/status").json()["links"] == []
 
     units = [
         {"url": "https://weebcentral.com/chapters/CH0001", "number": 1, "label": "Chapter 1"},
@@ -281,12 +262,24 @@ def test_manga_search_link_read_and_undo(client, tracking_env, monkeypatch):
         "unitsBusy": False,
         "units": units,
     }
+    series_snapshot = top_snapshot("https://weebcentral.com/series/" + WEEB_SERIES_KEY + "/One-Piece", series_facts)
+    result = observe(client, session_id, series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
+    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"] == units[0]["url"]
+    assert client.get("/api/tracking/status").json()["links"] == []
+
     result = observe(
         client,
         session_id,
-        top_snapshot("https://weebcentral.com/series/" + WEEB_SERIES_KEY + "/One-Piece", series_facts),
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
     )
-    assert result["session"]["phase"] == "resolving"
+    assert result["session"]["linked"] is True
+    assert result["session"]["link"]["series_key"] == WEEB_SERIES_KEY
+    assert result["overlay"]["tone"] == "success"
+    assert len(client.get("/api/tracking/status").json()["links"]) == 1
     assert result["navigate"]["url"] == units[0]["url"]
 
     chapter1 = top_snapshot(
@@ -358,9 +351,11 @@ def test_confirm_candidate_action_links_and_navigates(client, tracking_env):
     session_id = opened["active_session"]["id"]
 
     search_url = "https://weebcentral.com/search?query=Berserk"
+    series_key = "01BERSERKKEY0000000000000"
+    series_url = f"https://weebcentral.com/series/{series_key}"
     candidates = [
         {
-            "url": "https://weebcentral.com/series/01BERSERKKEY0000000000000",
+            "url": series_url,
             "title": "Berserk",
             "context": "Berserk Year: 1989 Status: Ongoing Type: Manga",
         }
@@ -370,23 +365,111 @@ def test_confirm_candidate_action_links_and_navigates(client, tracking_env):
         session_id,
         top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
     )
+    assert result["overlay"] is None
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"] == series_url
+    assert client.get("/api/tracking/status").json()["links"] == []
+
+    units = [
+        {
+            "url": f"https://weebcentral.com/chapters/BERSERK{i:04d}",
+            "number": i,
+            "label": f"Chapter {i}",
+        }
+        for i in range(1, 7)
+    ]
+    series_facts = {
+        "series": {"key": series_key, "url": series_url, "title": "Berserk"},
+        "unitsBusy": False,
+        "units": units,
+    }
+    series_snapshot = top_snapshot(series_url, series_facts)
+    result = observe(client, session_id, series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
     assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"] == units[4]["url"]
+    assert client.get("/api/tracking/status").json()["links"] == []
 
     result = observe(
         client,
         session_id,
-        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+        series_snapshot,
         action={"action": "confirm_candidate", "value": 0},
     )
     assert result["session"]["linked"] is True
-    assert result["session"]["link"]["series_key"] == "01BERSERKKEY0000000000000"
-    assert result["navigate"]["url"] == "https://weebcentral.com/series/01BERSERKKEY0000000000000"
+    assert result["session"]["link"]["series_key"] == series_key
+    assert result["navigate"]["url"] == units[4]["url"]
     assert result["session"]["target_unit"] == 5
     assert result["overlay"]["tone"] == "success"
 
     links = client.get("/api/tracking/status").json()["links"]
     assert len(links) == 1
     assert links[0]["series_title"] == "Berserk"
+
+
+def test_rejecting_auto_opened_candidate_returns_to_search(client, tracking_env):
+    enable(client)
+    entry = add_entry(client, "Berserk", "MANGA", progress=4, total_units=400)
+    session_id = open_tracking(client, entry["id"])["active_session"]["id"]
+
+    search_url = "https://weebcentral.com/search?query=Berserk"
+    wrong_key = "01WRONGKEY0000000000000000"
+    wrong_url = f"https://weebcentral.com/series/{wrong_key}"
+    right_key = "01RIGHTKEY0000000000000000"
+    right_url = f"https://weebcentral.com/series/{right_key}"
+    candidates = [
+        {"url": wrong_url, "title": "Berserk", "context": "Berserk Year: 1989 Status: Ongoing Type: Manga"}
+    ]
+    result = observe(
+        client,
+        session_id,
+        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+    )
+    assert result["navigate"]["url"] == wrong_url
+    assert result["overlay"] is None
+
+    series_facts = {
+        "series": {"key": wrong_key, "url": wrong_url, "title": "Berserk"},
+        "unitsBusy": False,
+        "units": [
+            {"url": f"https://weebcentral.com/chapters/WRONG{i:04d}", "number": i, "label": f"Chapter {i}"}
+            for i in range(1, 7)
+        ],
+    }
+    result = observe(client, session_id, top_snapshot(wrong_url, series_facts))
+    assert result["overlay"]["actions"][1]["id"] == "reject_candidate"
+    assert result["session"]["linked"] is False
+
+    result = observe(
+        client,
+        session_id,
+        top_snapshot(wrong_url, series_facts),
+        action={"action": "reject_candidate"},
+    )
+    assert result["overlay"] is None
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"].startswith("https://weebcentral.com/search?text=Berserk")
+    assert client.get("/api/tracking/status").json()["links"] == []
+
+    # The rejected series is not auto-opened again; the user picks from the matches.
+    result = observe(
+        client,
+        session_id,
+        top_snapshot(
+            search_url,
+            {
+                "searchDone": True,
+                "searchCandidates": [
+                    {"url": wrong_url, "title": "Berserk", "context": "Berserk Year: 1989 Status: Ongoing Type: Manga"},
+                    {"url": right_url, "title": "Berserk", "context": "Berserk Year: 1989 Status: Ongoing Type: Manga"},
+                ],
+            },
+        ),
+    )
+    assert result["overlay"]["actions"][0]["id"] == "choose_candidate"
+    assert "That wasn't the right series" in result["overlay"]["body"]
+    assert result["session"]["linked"] is False
 
 
 def test_manual_series_page_prompts_before_linking(client, tracking_env):
@@ -418,6 +501,22 @@ def test_manual_series_page_prompts_before_linking(client, tracking_env):
     assert result["session"]["link"]["series_key"] == "01VINLANDKEY00000000000000"
     # Units were already visible on the page, so the next chapter opens next.
     assert result["navigate"]["url"] == "https://weebcentral.com/chapters/VIN0001"
+
+
+def test_unlinked_series_page_without_page_unit_does_not_crash(client, tracking_env):
+    enable(client)
+    entry = add_entry(client, "Vinland Saga", "ANIME", progress=0, total_units=24)
+    session_id = open_tracking(client, entry["id"])["active_session"]["id"]
+    observe(client, session_id)
+
+    page_url = "https://animepahe.pw/anime/01a2b3c4-d5e6-7890-abcd-ef1234567890"
+    result = observe(
+        client,
+        session_id,
+        top_snapshot(page_url, {"series": {"key": "01a2b3c4-d5e6-7890-abcd-ef1234567890", "url": page_url, "title": "Vinland Saga"}}),
+    )
+    assert result["overlay"]["title"] == "Link “Vinland Saga” to your list?"
+    assert result["session"]["linked"] is False
 
 
 def test_anime_watch_progress_and_next_episode(client, tracking_env):
@@ -654,20 +753,9 @@ def test_grouped_seasons_map_to_season_local_episode(client, tracking_env):
         session["id"],
         top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
     )
-    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
-    assert "Santa Claus" in result["overlay"]["body"]
-    assert "season" in result["overlay"]["body"].lower()
-
-    result = observe(
-        client,
-        session["id"],
-        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
-        action={"action": "confirm_candidate", "value": 0},
-    )
-    assert result["session"]["linked"] is True
-    assert result["session"]["link"]["series_key"] == series_key
+    assert result["overlay"] is None
+    assert result["session"]["linked"] is False
     assert result["navigate"]["url"] == f"{series_url}#at-target=13"
-    assert result["session"]["target_unit"] == 13
 
     episode_urls = [
         f"https://animepahe.pw/play/{series_key}/eps{i:03d}" for i in range(1, 14)
@@ -684,8 +772,25 @@ def test_grouped_seasons_map_to_season_local_episode(client, tracking_env):
             for i in range(1, 14)
         ],
     }
-    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    series_snapshot = top_snapshot(series_url, series_facts)
+    result = observe(client, session["id"], series_snapshot)
+    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert "Santa Claus" in result["overlay"]["body"]
+    assert "season" in result["overlay"]["body"].lower()
+    assert result["session"]["linked"] is False
     assert result["navigate"]["url"] == episode_urls[12]
+    assert client.get("/api/tracking/status").json()["links"] == []
+
+    result = observe(
+        client,
+        session["id"],
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["link"]["series_key"] == series_key
+    assert result["navigate"]["url"] == episode_urls[12]
+    assert result["session"]["target_unit"] == 13
 
     episode_facts = {
         "pageUnit": {
@@ -715,6 +820,116 @@ def test_grouped_seasons_map_to_season_local_episode(client, tracking_env):
     season_progress = {item["title"]: item["progress"] for item in data["seasons"]}
     assert season_progress["Rascal Does Not Dream of Santa Claus"] == 13
     assert season_progress["Rascal Does Not Dream of a Dear Friend"] == 0
+
+
+def test_continuing_episode_numbers_map_to_season_local_target(client, tracking_env):
+    enable(client)
+    seasons = [
+        make_season(9201, "Blue Box", 25, 25, year=2024),
+        make_season(9202, "Blue Box Season 2", 12, 10, year=2026),
+    ]
+    entry = add_entry(
+        client,
+        "Blue Box",
+        "ANIME",
+        progress=35,
+        total_units=37,
+        status="RELEASING",
+        latest_aired_unit=37,
+    )
+    set_entry_seasons(entry["id"], seasons)
+    series_key = "85e7a7c3-fa13-ef2f-38ad-68d1ab612bac"
+    series_url = f"https://animepahe.pw/anime/{series_key}"
+    linked = client.post(
+        "/api/tracking/link",
+        json={"entry_id": entry["id"], "series_url": series_url, "series_title": "Blue Box Season 2"},
+    )
+    assert linked.status_code == 200
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["season_title"] == "Blue Box Season 2"
+    assert session["target_unit"] == 11
+    first = observe(client, session["id"])
+    assert first["navigate"]["url"] == f"{series_url}#at-target=11"
+
+    unit_urls = {
+        num: f"https://animepahe.pw/play/{series_key}/abs{num}"
+        for num in range(26, 38)
+    }
+    series_facts = {
+        "series": {"key": series_key, "url": series_url, "title": "Blue Box Season 2"},
+        "unitsBusy": False,
+        "units": [
+            {"url": unit_urls[num], "number": num, "label": f"Episode {num}"}
+            for num in range(26, 38)
+        ],
+    }
+    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    # Local episode 11 of season 2 is site episode 36.
+    assert result["navigate"]["url"] == unit_urls[36]
+
+    episode_facts = {
+        "pageUnit": {
+            "number": 36,
+            "label": "Episode 36",
+            "seriesKey": series_key,
+            "seriesUrl": series_url,
+            "seriesTitle": "Blue Box Season 2",
+        }
+    }
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            unit_urls[36],
+            episode_facts,
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+    )
+    assert result["session"]["progress"] == 36
+    assert result["session"]["current_label"] == "Episode 11 · Blue Box Season 2"
+    assert result["overlay"]["title"] == "Episode 11 · Blue Box Season 2 watched"
+    assert result["overlay"]["actions"][0]["label"] == "Watch next: Episode 12 · Blue Box Season 2"
+    assert result["overlay"]["actions"][0]["value"] == 37
+    data = client.get("/api/entries").json()[0]
+    assert data["progress"] == 36
+    assert {s["title"]: s["progress"] for s in data["seasons"]}["Blue Box Season 2"] == 11
+
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            unit_urls[36],
+            episode_facts,
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+        action={"action": "next_unit", "value": 37},
+    )
+    assert result["navigate"]["url"] == unit_urls[37]
+
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            unit_urls[37],
+            {
+                "pageUnit": {
+                    "number": 37,
+                    "label": "Episode 37",
+                    "seriesKey": series_key,
+                    "seriesUrl": series_url,
+                    "seriesTitle": "Blue Box Season 2",
+                }
+            },
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+    )
+    assert result["session"]["progress"] == 37
+    assert result["session"]["current_label"] == "Episode 12 · Blue Box Season 2"
+    data = client.get("/api/entries").json()[0]
+    assert data["progress"] == 37
+    assert {s["title"]: s["progress"] for s in data["seasons"]}["Blue Box Season 2"] == 12
 
 
 def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, tracking_env):
@@ -762,17 +977,8 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
         session["id"],
         top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
     )
-    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
-    assert "all caught up" in result["overlay"]["body"]
-
-    result = observe(
-        client,
-        session["id"],
-        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
-        action={"action": "confirm_candidate", "value": 0},
-    )
-    assert result["session"]["linked"] is True
-    assert result["session"]["caught_up"] is True
+    assert result["overlay"] is None
+    assert result["session"]["linked"] is False
     assert result["navigate"]["url"] == f"{series_url}#at-target=26"
 
     series_facts = {
@@ -787,12 +993,28 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
             for i in range(1, 27)
         ],
     }
-    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    series_snapshot = top_snapshot(series_url, series_facts)
+    result = observe(client, session["id"], series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
+    assert "all caught up" in result["overlay"]["body"]
+    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert result["session"]["linked"] is False
+    # No episode navigation was queued for an already-complete entry.
+    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert client.get("/api/tracking/status").json()["links"] == []
+
+    result = observe(
+        client,
+        session["id"],
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["caught_up"] is True
     assert result["overlay"]["title"] == "You're all caught up"
     assert result["overlay"]["actions"][0]["id"] == "dismiss"
-    assert result["session"]["phase"] == "linked"
-    # No pending episode navigation was queued for an already-complete entry.
     assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert result["session"]["phase"] == "linked"
     assert client.get("/api/entries").json()[0]["progress"] == 64
 
 
