@@ -501,12 +501,23 @@ AGENT_JS_TEMPLATE = r"""
   };
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-  const readTargetHint = () => {
+  const readTargetHints = () => {
     try {
-      const m = String(location.hash || '').match(/at-target=(\d+)/);
-      return m ? Math.max(1, Number(m[1])) : null;
-    } catch (e) { return null; }
+      const hash = String(location.hash || '').replace(/^#/, '');
+      const params = new URLSearchParams(hash);
+      const target = Number(params.get('at-target')) || 0;
+      const seasonOffset = Number(params.get('at-season-offset')) || 0;
+      const seasonLen = Number(params.get('at-season-len')) || 0;
+      return {
+        target: target > 0 ? target : null,
+        seasonOffset: seasonOffset > 0 ? seasonOffset : 0,
+        seasonLen: seasonLen > 0 ? seasonLen : 0,
+      };
+    } catch (e) {
+      return { target: null, seasonOffset: 0, seasonLen: 0 };
+    }
   };
+  const readTargetHint = () => readTargetHints().target;
   // Same headers jQuery's $.getJSON (used by the site itself) sends; the API
   // sits behind Cloudflare which can reject a bare fetch() with HTTP 403.
   const animeApiFetch = (url) => fetch(url, {
@@ -586,18 +597,25 @@ AGENT_JS_TEMPLATE = r"""
       return [];
     }
     const targetLocal = Math.max(1, Number(opts.target) || 1);
+    const seasonOffset = Math.max(0, Number(opts.seasonOffset) || 0);
     const firstParsed = animeUnitsFromPage(await fetchAnimePage(key, 1, tries), key);
     units.push(...firstParsed.units);
-    let offset = 0;
     const nums = firstParsed.units
       .map((u) => Number(u.number))
       .filter((n) => Number.isFinite(n) && n >= 0);
+    // Continued numbering can be relative to this series page (offset
+    // min(page1)-1) or aligned with the entry's cumulative seasons (offset
+    // seasonOffset, possibly with earlier season rows sharing the page).  Fetch
+    // enough pages to cover the requested local target under both hypotheses.
+    const listIndexes = [targetLocal];
     if (nums.length) {
       const minNum = Math.min(...nums);
-      if (minNum > 1) offset = minNum - 1;
+      if (minNum > 1 && seasonOffset > 0) {
+        const alignedIndex = seasonOffset + targetLocal - minNum + 1;
+        if (alignedIndex > 0) listIndexes.push(alignedIndex);
+      }
     }
-    const siteTarget = targetLocal + offset;
-    const targetPage = Math.floor((siteTarget - 1) / 30) + 1;
+    const targetPage = Math.max(1, ...listIndexes.map((index) => Math.floor((Math.max(1, index) - 1) / 30) + 1));
     const lastPage = Math.max(1, Number(firstParsed.lastPage) || 1);
     const maxPage = Math.min(lastPage, targetPage + 1);
     for (let page = 2; page <= maxPage; page++) {
@@ -764,7 +782,13 @@ AGENT_JS_TEMPLATE = r"""
             if (round > 0) await sleep(round === 1 ? 900 : (round === 2 ? 1800 : 3000));
             if (pageKey !== key || unitsDone) return;
             try {
-              const units = await fetchAnimeUnits(sm[1], { target: readTargetHint() || 1, tries: 2 });
+              const hints = readTargetHints();
+              const units = await fetchAnimeUnits(sm[1], {
+                target: hints.target || 1,
+                seasonOffset: hints.seasonOffset,
+                seasonLen: hints.seasonLen,
+                tries: 2,
+              });
               if (units.length) { finishUnits(units); return; }
             } catch (e) {
               if (!loggedFailure) {
@@ -788,7 +812,12 @@ AGENT_JS_TEMPLATE = r"""
               late += 1;
               const domUnits = scrapeDomUnits();
               if (domUnits.length) { pushUnits(domUnits); return; }
-              fetchAnimeUnits(sm[1], { target: readTargetHint() || 1, tries: 1 })
+              fetchAnimeUnits(sm[1], {
+                target: readTargetHints().target || 1,
+                seasonOffset: readTargetHints().seasonOffset,
+                seasonLen: readTargetHints().seasonLen,
+                tries: 1,
+              })
                 .then((units) => {
                   if (pageKey !== key) return;
                   if (units.length) pushUnits(units);

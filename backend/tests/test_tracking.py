@@ -755,7 +755,7 @@ def test_grouped_seasons_map_to_season_local_episode(client, tracking_env):
     )
     assert result["overlay"] is None
     assert result["session"]["linked"] is False
-    assert result["navigate"]["url"] == f"{series_url}#at-target=13"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=13&at-season-offset=16&at-season-len=13"
 
     episode_urls = [
         f"https://animepahe.pw/play/{series_key}/eps{i:03d}" for i in range(1, 14)
@@ -851,7 +851,7 @@ def test_continuing_episode_numbers_map_to_season_local_target(client, tracking_
     assert session["season_title"] == "Blue Box Season 2"
     assert session["target_unit"] == 11
     first = observe(client, session["id"])
-    assert first["navigate"]["url"] == f"{series_url}#at-target=11"
+    assert first["navigate"]["url"] == f"{series_url}#at-target=11&at-season-offset=25&at-season-len=12"
 
     unit_urls = {
         num: f"https://animepahe.pw/play/{series_key}/abs{num}"
@@ -988,7 +988,7 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     )
     assert result["overlay"] is None
     assert result["session"]["linked"] is False
-    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1&at-season-offset=63&at-season-len=1"
 
     series_facts = {
         "series": {
@@ -1008,7 +1008,7 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
     assert result["session"]["linked"] is False
     # No episode navigation was queued for an already-complete entry.
-    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1&at-season-offset=63&at-season-len=1"
     assert client.get("/api/tracking/status").json()["links"] == []
 
     result = observe(
@@ -1021,7 +1021,7 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     assert result["session"]["caught_up"] is True
     assert result["overlay"]["title"] == "You're all caught up"
     assert result["overlay"]["actions"][0]["id"] == "dismiss"
-    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1&at-season-offset=63&at-season-len=1"
     assert result["session"]["phase"] == "linked"
     assert client.get("/api/entries").json()[0]["progress"] == 64
 
@@ -1126,7 +1126,7 @@ def test_exact_season_title_beats_longer_prefix_spinoffs_and_remembers_choice(
     assert result["overlay"] is None
     assert result["session"]["phase"] == "resolving"
     assert result["session"]["linked"] is False
-    assert result["navigate"]["url"] == f"{exact_url}#at-target=4"
+    assert result["navigate"]["url"] == f"{exact_url}#at-target=4&at-season-offset=24&at-season-len=24"
 
     unit_urls = [f"https://animepahe.pw/play/{exact_key}/eps{i:03d}" for i in range(1, 25)]
     series_facts = {
@@ -1161,7 +1161,7 @@ def test_exact_season_title_beats_longer_prefix_spinoffs_and_remembers_choice(
     assert reopened["active_session"]["linked"] is True
     assert reopened["active_session"]["link"]["series_key"] == exact_key
     again = observe(client, reopened["active_session"]["id"])
-    assert again["navigate"]["url"] == f"{exact_url}#at-target=4"
+    assert again["navigate"]["url"] == f"{exact_url}#at-target=4&at-season-offset=24&at-season-len=24"
 
 
 def test_season_links_are_stored_per_season_and_never_cross_open(client, tracking_env):
@@ -1272,7 +1272,7 @@ def test_season_links_are_stored_per_season_and_never_cross_open(client, trackin
     assert active["link"] is not None
     assert active["link"]["series_key"] == s2_key
     again = observe(client, active["id"])
-    assert again["navigate"]["url"] == f"{s2_url}#at-target=1"
+    assert again["navigate"]["url"] == f"{s2_url}#at-target=1&at-season-offset=25&at-season-len=12"
 
     # Unlinking clears every remembered season mapping too.
     unlinked = client.delete(f"/api/tracking/link/{entry['id']}")
@@ -1343,7 +1343,7 @@ def test_completed_entry_anchors_on_final_season_not_first_season(client, tracki
         ),
     )
     assert result["overlay"] is None
-    assert result["navigate"]["url"] == f"{s2_url}#at-target=13"
+    assert result["navigate"]["url"] == f"{s2_url}#at-target=13&at-season-offset=170&at-season-len=13"
     assert result["session"]["season_title"] == "Black Clover 2nd Season"
 
     unit_urls = [f"https://animepahe.pw/play/{s2_key}/eps{i:03d}" for i in range(1, 14)]
@@ -1360,7 +1360,7 @@ def test_completed_entry_anchors_on_final_season_not_first_season(client, tracki
     assert result["overlay"]["title"] == "Is this the right series?"
     assert "all caught up" in result["overlay"]["body"]
     # Caught-up mode must not queue a nonexistent next episode.
-    assert result["navigate"]["url"] == f"{s2_url}#at-target=13"
+    assert result["navigate"]["url"] == f"{s2_url}#at-target=13&at-season-offset=170&at-season-len=13"
 
     result = observe(
         client,
@@ -1380,7 +1380,7 @@ def test_completed_entry_anchors_on_final_season_not_first_season(client, tracki
     reopened = open_tracking(client, entry["id"])
     assert reopened["active_session"]["link"]["series_key"] == s2_key
     again = observe(client, reopened["active_session"]["id"])
-    assert again["navigate"]["url"] == f"{s2_url}#at-target=13"
+    assert again["navigate"]["url"] == f"{s2_url}#at-target=13&at-season-offset=170&at-season-len=13"
 
 
 def test_manga_alias_search_episode_labelled_chapters_and_progress(
@@ -1676,3 +1676,145 @@ def test_push_overlay_retries_until_page_agent_confirms(tmp_path):
     browser._push_overlay(overlay)
     assert len(calls) == 4
     assert "__atSetOverlay" in calls[-1]
+
+def test_combined_page_multi_row_cumulative_numbering_maps_each_season(client, tracking_env):
+    enable(client)
+    base_seasons = [
+        make_season(9601, "Attack on Titan Season 1", 25, 25),
+        make_season(9602, "Attack on Titan Season 2", 12, 12),
+        make_season(9603, "Attack on Titan Season 3", 12, 12),
+        make_season(9604, "Attack on Titan Season 3 Part 2", 10, 10),
+        make_season(9605, "Attack on Titan The Final Season", 16, 16),
+        make_season(9606, "Attack on Titan The Final Season Part 2", 12, 12),
+        make_season(9607, "Attack on Titan Final Zenpen", 1, 1, format="SPECIAL"),
+        make_season(9608, "Attack on Titan Final Kouhen", 1, 0, format="SPECIAL"),
+    ]
+    entry = add_entry(
+        client,
+        "Attack on Titan",
+        "ANIME",
+        progress=88,
+        total_units=89,
+        status="RELEASING",
+    )
+    set_entry_seasons(entry["id"], base_seasons)
+    series_key = "33333333-4444-5555-6666-777777777777"
+    series_url = f"https://animepahe.pw/anime/{series_key}"
+    linked = client.post(
+        "/api/tracking/link",
+        json={
+            "entry_id": entry["id"],
+            "series_url": series_url,
+            "series_title": "Attack on Titan Final Kouhen",
+        },
+    )
+    assert linked.status_code == 200
+    assert linked.json()["link"]["season_index"] == 7
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["season_title"] == "Attack on Titan Final Kouhen"
+    assert session["target_unit"] == 1
+    first = observe(client, session["id"])
+    assert first["navigate"]["url"] == (
+        f"{series_url}#at-target=1&at-season-offset=88&at-season-len=1"
+    )
+
+    unit_urls = {
+        88: f"https://animepahe.pw/play/{series_key}/site088",
+        89: f"https://animepahe.pw/play/{series_key}/site089",
+    }
+    series_facts = {
+        "series": {"key": series_key, "url": series_url, "title": "Attack on Titan Final"},
+        "unitsBusy": False,
+        "units": [
+            {"url": unit_urls[num], "number": num, "label": f"Episode {num}"}
+            for num in (88, 89)
+        ],
+    }
+    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    # Episode 89 (Kouhen, cumulative offset 88) must open the 89th tile, not 88.
+    assert result["navigate"]["url"] == unit_urls[89]
+
+    kouhen_facts = {
+        "pageUnit": {
+            "number": 89,
+            "label": "Episode 89",
+            "seriesKey": series_key,
+            "seriesUrl": series_url,
+            "seriesTitle": "Attack on Titan Final",
+        }
+    }
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            unit_urls[89],
+            kouhen_facts,
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+    )
+    assert result["session"]["progress"] == 89
+    assert result["session"]["current_label"] == "Episode 1 \u00b7 Attack on Titan Final Kouhen"
+    assert client.get("/api/entries").json()[0]["progress"] == 89
+
+    # A second entry that still needs episode 88 (Zenpen) on the same combined
+    # page opens tile 88 and advances to tile 89 labelled as Kouhen.
+    zenpen_seasons = [dict(item) for item in base_seasons]
+    zenpen_seasons[6]["progress"] = 0
+    zenpen_seasons[6]["completed"] = False
+    entry2 = add_entry(
+        client,
+        "Attack on Titan",
+        "ANIME",
+        progress=87,
+        total_units=89,
+        status="RELEASING",
+    )
+    set_entry_seasons(entry2["id"], zenpen_seasons)
+    linked2 = client.post(
+        "/api/tracking/link",
+        json={
+            "entry_id": entry2["id"],
+            "series_url": series_url,
+            "series_title": "Attack on Titan Final Zenpen",
+        },
+    )
+    assert linked2.status_code == 200
+    assert linked2.json()["link"]["season_index"] == 6
+    opened2 = open_tracking(client, entry2["id"])
+    session2 = opened2["active_session"]
+    assert session2["season_title"] == "Attack on Titan Final Zenpen"
+    first2 = observe(client, session2["id"])
+    assert first2["navigate"]["url"] == (
+        f"{series_url}#at-target=1&at-season-offset=87&at-season-len=1"
+    )
+    result = observe(client, session2["id"], top_snapshot(series_url, series_facts))
+    assert result["navigate"]["url"] == unit_urls[88]
+
+    zenpen_facts = {
+        "pageUnit": {
+            "number": 88,
+            "label": "Episode 88",
+            "seriesKey": series_key,
+            "seriesUrl": series_url,
+            "seriesTitle": "Attack on Titan Final",
+        }
+    }
+    result = observe(
+        client,
+        session2["id"],
+        top_snapshot(
+            unit_urls[88],
+            zenpen_facts,
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+    )
+    assert result["session"]["progress"] == 88
+    assert result["session"]["current_label"] == "Episode 1 \u00b7 Attack on Titan Final Zenpen"
+    assert result["overlay"]["actions"][0]["id"] == "next_unit"
+    assert result["overlay"]["actions"][0]["value"] == 89
+    assert result["overlay"]["actions"][0]["label"] == (
+        "Watch next: Episode 1 \u00b7 Attack on Titan Final Kouhen"
+    )
+

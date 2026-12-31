@@ -983,18 +983,31 @@ def _search_url(session: dict[str, Any]) -> str:
     )
 
 
+def _target_fragment(session: dict[str, Any]) -> str:
+    target = max(1, int(session.get("target_unit") or 1))
+    fragment = f"#at-target={target}"
+    if session.get("source") == ANIME_SOURCE and session.get("season_rows"):
+        row = session.get("season") or session.get("focus_season")
+        season_offset = int(session.get("season_offset") or 0)
+        episodes = int(row.get("episodes") or 0) if isinstance(row, dict) else 0
+        if season_offset > 0 and episodes > 0:
+            fragment += f"&at-season-offset={season_offset}&at-season-len={episodes}"
+    return fragment
+
+
 def _series_navigate_url(session: dict[str, Any], link: dict[str, Any]) -> str:
     """Series page URL to open in the managed browser.
 
     AnimePahe's SPA loads episodes through a paginated API (30/page).  The
     hash hint is ignored by the site but tells our page agent which page of
-    releases to request for the entry's current target episode.
+    releases to request for the entry's current target episode (and, for
+    grouped entries, the season's cumulative offset and length so continued
+    numbering can be aligned).
     """
 
     url = str(link["series_url"])
     if session.get("source") == ANIME_SOURCE:
-        target = max(1, int(session.get("target_unit") or 1))
-        return f"{url}#at-target={target}"
+        return f"{url}{_target_fragment(session)}"
     return url
 
 
@@ -1558,23 +1571,58 @@ def _is_confident(ranked: list[dict[str, Any]]) -> bool:
     return top - second >= CONFIRM_GAP
 
 
+def _season_row_for_absolute(rows: list[dict[str, Any]], number: int) -> dict[str, Any] | None:
+    for row in rows or []:
+        if int(row["offset"]) < int(number) <= int(row["offset"]) + int(row["episodes"]):
+            return row
+    return None
+
+
+def _map_site_unit(
+    session: dict[str, Any], site_number: int | float | None
+) -> tuple[int, int, dict[str, Any] | None]:
+    """Translate a site episode number to (local, cumulative, season row).
+
+    When a site lists episodes with the entry's cumulative (absolute) numbering
+    the site number *is* the global episode number, even if one page covers
+    several season rows (for example two single-episode specials listed as 88
+    and 89).  Otherwise the site number is local to the active season row and
+    the row's cumulative offset is added.
+    """
+
+    if site_number is None:
+        return 0, 0, None
+    number = int(float(site_number))
+    rows = session.get("season_rows") or []
+    season_offset = int(session.get("season_offset") or 0)
+    if session.get("source") != ANIME_SOURCE:
+        global_number = number + season_offset if rows else number
+        return number, global_number, session.get("season")
+    offset = int(session.get("site_number_offset") or 0)
+    if rows and offset > 0 and offset == season_offset:
+        global_number = number
+        row = _season_row_for_absolute(rows, number) or session.get("season")
+        base = int(row["offset"]) if isinstance(row, dict) else season_offset
+        local_number = number - base
+        if local_number <= 0:
+            local_number = number - season_offset
+        if local_number <= 0:
+            local_number = number
+        return local_number, global_number, row
+    local_number = number - offset if offset > 0 and number - offset > 0 else number
+    return local_number, local_number + season_offset, session.get("season")
+
+
 def _local_unit_number(session: dict[str, Any], site_number: int | float | None) -> int:
     """Translate a site episode number to the season-local episode number."""
 
-    if site_number is None:
-        return 0
-    number = int(float(site_number))
-    offset = int(session.get("site_number_offset") or 0)
-    if session.get("source") == ANIME_SOURCE and offset > 0 and number - offset > 0:
-        return number - offset
-    return number
+    return _map_site_unit(session, site_number)[0]
 
 
 def _candidate_navigate_url(session: dict[str, Any], candidate: dict[str, Any]) -> str:
     url = str(candidate.get("series_url") or candidate.get("url") or "")
     if session.get("source") == ANIME_SOURCE:
-        target = max(1, int(session.get("target_unit") or 1))
-        return f"{url}#at-target={target}"
+        return f"{url}{_target_fragment(session)}"
     return url
 
 
@@ -1722,7 +1770,13 @@ def _caught_up_overlay(session: dict[str, Any], series_title: str) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 
-def _unit_label(session: dict[str, Any], number: int | float | None, fallback: str | None = None) -> str:
+def _unit_label(
+    session: dict[str, Any],
+    number: int | float | None,
+    fallback: str | None = None,
+    *,
+    season_row: dict[str, Any] | None = None,
+) -> str:
     info = _source_info(session["source"])
     base = ""
     if fallback and str(fallback).strip():
@@ -1737,7 +1791,7 @@ def _unit_label(session: dict[str, Any], number: int | float | None, fallback: s
         )
     if not base:
         base = info["unit_word"]
-    season = session.get("season")
+    season = season_row if season_row is not None else session.get("season")
     if isinstance(season, dict) and session.get("season_rows"):
         title = str(season.get("title") or "").strip()
         if title:
@@ -1925,13 +1979,24 @@ def _normalize_units(source: str, raw_units: list[dict[str, Any]] | None) -> lis
     return units
 
 
-def _site_number_offset(source: str, units: list[dict[str, Any]], *, current: int = 0) -> int:
+def _site_number_offset(
+    source: str,
+    units: list[dict[str, Any]],
+    *,
+    current: int = 0,
+    season_offset: int = 0,
+    season_episodes: int = 0,
+    target: int = 0,
+) -> int:
     """How much a site's episode numbers are shifted from season-local numbers.
 
     Some AnimePahe seasons continue numbering from the previous season (for
-    example season 2 listed as Episodes 26-37).  When the first page of a
-    series starts above 1, treat the first episode as local episode 1 so the
-    app's cumulative/local targets still map onto the right tile.
+    example season 2 listed as Episodes 26-37).  Usually the first page starts
+    above 1 and treating the first episode as local episode 1 works.  But when
+    a page uses the entry's cumulative numbering and covers more than one
+    season row (for example two single-episode specials listed as 88 and 89),
+    the season row's cumulative offset is the correct shift instead of
+    ``min(site) - 1``.
     """
 
     if source != ANIME_SOURCE:
@@ -1944,6 +2009,20 @@ def _site_number_offset(source: str, units: list[dict[str, Any]], *, current: in
     if not numbers:
         return max(0, int(current or 0))
     minimum = min(numbers)
+    maximum = max(numbers)
+    season_offset = max(0, int(season_offset or 0))
+    if season_offset > 0 and minimum > 1:
+        # Cumulative alignment: the site's numbering spans the entry's absolute
+        # episode range.  Check that the row's absolute target is really listed
+        # (or at least that the page's range reaches into the row's range).
+        global_target = season_offset + max(1, int(target or 1))
+        row_end = season_offset + max(1, int(season_episodes or 0)) if season_episodes else maximum
+        if minimum >= season_offset and minimum <= row_end and (
+            global_target in numbers
+            or (minimum <= global_target <= maximum)
+            or (season_episodes and maximum >= season_offset + 1 and minimum <= row_end)
+        ):
+            return season_offset
     return minimum - 1 if minimum > 1 else 0
 
 
@@ -2262,11 +2341,16 @@ def _go_to_next_unit(session: dict[str, Any], value: Any) -> None:
     if unit is None:
         unit = _pick_target_unit(units, wanted, 0)
     if unit:
-        local = _local_unit_number(session, unit.get("number")) if session.get("source") == ANIME_SOURCE else wanted
+        if session.get("source") == ANIME_SOURCE:
+            local, _global, row = _map_site_unit(session, unit.get("number"))
+            label = _unit_label(session, local or wanted, None, season_row=row)
+        else:
+            local = wanted
+            label = _unit_label(session, local, None)
         session["target_unit"] = max(1, local)
         session["unit_resolved_for"] = None
         session["phase"] = "resolving"
-        session["phase_text"] = f"Opening {_unit_label(session, local, None)}…"
+        session["phase_text"] = f"Opening {label}" + "\u2026"
         _set_overlay(session, None)
         _queue_navigate(session, unit["url"])
 
@@ -2488,8 +2572,16 @@ def _process_linked(
         units = _normalize_units(source, facts.get("units") if isinstance(facts.get("units"), list) else [])
         session["units"] = units
         session["page_unit"] = None
+        active_season = session.get("season") or session.get("focus_season")
         session["site_number_offset"] = _site_number_offset(
-            source, units, current=int(session.get("site_number_offset") or 0)
+            source,
+            units,
+            current=int(session.get("site_number_offset") or 0),
+            season_offset=int(session.get("season_offset") or 0),
+            season_episodes=(
+                int(active_season.get("episodes") or 0) if isinstance(active_season, dict) else 0
+            ),
+            target=int(session.get("target_unit") or 1),
         )
         series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "")
         if not units:
@@ -2643,12 +2735,12 @@ def _process_unit_page(
         session["phase_text"] = f"On a {info['unit_one']} page, but the {info['unit_one']} number wasn't detected."
         return
     site_number = number
-    local_number = _local_unit_number(session, site_number) if source == ANIME_SOURCE else site_number
+    local_number, global_number, label_row = _map_site_unit(session, site_number)
     if local_number <= 0:
         local_number = site_number
-    global_number = local_number + int(session.get("season_offset") or 0)
+        global_number = local_number + int(session.get("season_offset") or 0)
     fallback_label = page_unit.get("label") if local_number == site_number else None
-    label = _unit_label(session, local_number, fallback_label)
+    label = _unit_label(session, local_number, fallback_label, season_row=label_row)
     now = time.monotonic()
     current = session.get("current_unit")
     visible = _snapshot_is_visible(top)
@@ -2766,11 +2858,15 @@ def _process_unit_page(
             else None
         )
         if next_unit is not None:
-            next_label = (
-                _unit_label(session, next_local, None)
-                if source == ANIME_SOURCE
-                else str(next_unit.get("label") or "")
-            )
+            if source == ANIME_SOURCE:
+                next_map_local, _next_global, next_row = _map_site_unit(
+                    session, next_unit.get("number")
+                )
+                next_label = _unit_label(
+                    session, next_map_local or next_local, None, season_row=next_row
+                )
+            else:
+                next_label = str(next_unit.get("label") or "")
             _set_overlay(
                 session,
                 {
