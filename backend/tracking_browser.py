@@ -111,6 +111,7 @@ AGENT_JS_TEMPLATE = r"""
 
   const inTop = (() => { try { return window.top === window; } catch (e) { return false; } })();
   const frameId = 'f' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const docId = 'd' + Math.random().toString(36).slice(2) + Date.now().toString(36);
   const post = (payload) => {
     try {
       payload.at = true;
@@ -143,20 +144,24 @@ AGENT_JS_TEMPLATE = r"""
   // ---------------------------------------------------------------- overlay UI
   let overlayKey = '';
   let overlayTimer = null;
-  const renderOverlay = (overlay) => {
-    if (!inTop) return;
-    const nextKey = overlay ? JSON.stringify(overlay) : '';
-    if (nextKey === overlayKey) return;
-    overlayKey = nextKey;
-    if (overlayTimer) { clearTimeout(overlayTimer); overlayTimer = null; }
+  let overlayRetryTimer = null;
+  let overlayRetries = 0;
+  const paintOverlay = (overlay, key) => {
+    if (!inTop || overlayKey !== key) return false;
+    // Only ever attach to <body> or <html>.  Never append to the Document
+    // itself: when an overlay push races with a navigation commit the host
+    // div would become document.documentElement and the real page could no
+    // longer render (a blank page underneath the overlay).
+    const parent = document.body || document.documentElement;
+    if (!parent) return false;
     const existing = document.getElementById('anime-tracker-overlay-host');
-    if (!overlay) { if (existing) existing.remove(); return; }
+    if (!overlay) { if (existing) existing.remove(); return true; }
     let host = existing;
     if (!host) {
       host = document.createElement('div');
       host.id = 'anime-tracker-overlay-host';
       host.style.cssText = 'position:fixed;z-index:2147483647;right:14px;bottom:14px;left:14px;max-width:430px;margin-left:auto;pointer-events:none;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;';
-      (document.documentElement || document.body || document).appendChild(host);
+      parent.appendChild(host);
     }
     const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
     const tone = overlay.tone || 'brand';
@@ -202,14 +207,40 @@ AGENT_JS_TEMPLATE = r"""
     }
     card.append(head, wrap);
     root.appendChild(card);
-    if (overlay.autoHideMs) {
-      const ms = Number(overlay.autoHideMs) || 4200;
-      overlayTimer = setTimeout(() => {
-        overlayKey = '';
-        const el = document.getElementById('anime-tracker-overlay-host');
-        if (el) el.remove();
-      }, ms);
+    return true;
+  };
+  const renderOverlay = (overlay) => {
+    if (!inTop) return false;
+    const nextKey = overlay ? JSON.stringify(overlay) : '';
+    if (nextKey === overlayKey && overlayRetryTimer === null) return true;
+    overlayKey = nextKey;
+    overlayRetries = 0;
+    if (overlayRetryTimer) { clearTimeout(overlayRetryTimer); overlayRetryTimer = null; }
+    if (overlayTimer) { clearTimeout(overlayTimer); overlayTimer = null; }
+    if (!overlay) {
+      const existing = document.getElementById('anime-tracker-overlay-host');
+      if (existing) existing.remove();
+      return true;
     }
+    const tryPaint = () => {
+      overlayRetryTimer = null;
+      if (overlayKey !== nextKey) return;
+      if (!paintOverlay(overlay, nextKey)) {
+        // Document is still loading / being replaced; wait for its root nodes.
+        if (overlayRetries++ < 80) overlayRetryTimer = setTimeout(tryPaint, 60);
+        return;
+      }
+      if (overlay.autoHideMs) {
+        const ms = Number(overlay.autoHideMs) || 4200;
+        overlayTimer = setTimeout(() => {
+          overlayKey = '';
+          const el = document.getElementById('anime-tracker-overlay-host');
+          if (el) el.remove();
+        }, ms);
+      }
+    };
+    tryPaint();
+    return true;
   };
   window.__atSetOverlay = renderOverlay;
 
@@ -446,18 +477,31 @@ AGENT_JS_TEMPLATE = r"""
       return m ? Math.max(1, Number(m[1])) : null;
     } catch (e) { return null; }
   };
-  const fetchAnimePage = async (key, page) => {
+  // Same headers jQuery's $.getJSON (used by the site itself) sends; the API
+  // sits behind Cloudflare which can reject a bare fetch() with HTTP 403.
+  const animeApiFetch = (url) => fetch(url, {
+    credentials: 'include',
+    headers: {
+      'Accept': 'application/json, text/javascript, */*; q=0.01',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
+  });
+  const fetchAnimePage = async (key, page, tries) => {
+    const attempts = Math.max(1, Number(tries) || 2);
     let lastErr = null;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < attempts; attempt++) {
       try {
-        const res = await fetch(
+        const res = await animeApiFetch(
           location.origin + '/api?m=release&id=' + encodeURIComponent(key) + '&sort=episode_asc&page=' + page,
-          { credentials: 'include', headers: { 'Accept': 'application/json' } },
         );
-        if (res.status === 429 || res.status >= 500) {
-          lastErr = new Error('HTTP ' + res.status);
+        if (res.status === 403 || res.status === 408 || res.status === 425 || res.status === 429 || res.status >= 500) {
+          let detail = '';
+          try { detail = String(await res.text()).replace(/\s+/g, ' ').slice(0, 90); } catch (e) {}
+          lastErr = new Error('HTTP ' + res.status + (detail ? ' (' + detail + ')' : ''));
           const retryAfter = Number(res.headers.get('retry-after') || 0);
-          await sleep(Math.max(1500 * (attempt + 1), Math.min(10000, retryAfter * 1000)));
+          if (attempt + 1 < attempts) {
+            await sleep(Math.max(1200 * Math.pow(1.8, attempt), Math.min(8000, retryAfter * 1000)));
+          }
           continue;
         }
         if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -466,7 +510,8 @@ AGENT_JS_TEMPLATE = r"""
         return await res.json();
       } catch (e) {
         lastErr = e;
-        await sleep(1000 * (attempt + 1));
+        if (attempt + 1 >= attempts) break;
+        await sleep(900 * (attempt + 1));
       }
     }
     throw lastErr || new Error('Episode list request failed');
@@ -492,6 +537,7 @@ AGENT_JS_TEMPLATE = r"""
   // that holds the requested local episode.
   const fetchAnimeUnits = async (key, opts) => {
     opts = opts || {};
+    const tries = Number(opts.tries) || 2;
     const findSuffix = opts.findUrlSuffix ? String(opts.findUrlSuffix).toLowerCase() : '';
     const units = [];
     if (findSuffix) {
@@ -501,7 +547,7 @@ AGENT_JS_TEMPLATE = r"""
       while (page <= maxPage) {
         if (!first) await sleep(300);
         first = false;
-        const parsed = animeUnitsFromPage(await fetchAnimePage(key, page), key);
+        const parsed = animeUnitsFromPage(await fetchAnimePage(key, page, tries), key);
         const match = parsed.units.find((u) => u.url.toLowerCase().endsWith(findSuffix));
         if (match) return [match];
         if (parsed.empty || page >= parsed.lastPage) break;
@@ -510,7 +556,7 @@ AGENT_JS_TEMPLATE = r"""
       return [];
     }
     const targetLocal = Math.max(1, Number(opts.target) || 1);
-    const firstParsed = animeUnitsFromPage(await fetchAnimePage(key, 1), key);
+    const firstParsed = animeUnitsFromPage(await fetchAnimePage(key, 1, tries), key);
     units.push(...firstParsed.units);
     let offset = 0;
     const nums = firstParsed.units
@@ -526,7 +572,7 @@ AGENT_JS_TEMPLATE = r"""
     const maxPage = Math.min(lastPage, targetPage + 1);
     for (let page = 2; page <= maxPage; page++) {
       await sleep(300);
-      const parsed = animeUnitsFromPage(await fetchAnimePage(key, page), key);
+      const parsed = animeUnitsFromPage(await fetchAnimePage(key, page, tries), key);
       units.push(...parsed.units);
       if (parsed.empty) break;
     }
@@ -653,32 +699,77 @@ AGENT_JS_TEMPLATE = r"""
           }
           return units;
         };
-        const finishWithDomUnits = (delay) => {
-          const apply = () => {
-            if (pageKey !== key) return;
-            const current = (latestAnimeSeries && latestAnimeSeries.key === sm[1]) ? latestAnimeSeries : series;
-            setFacts({ series: current, unitsBusy: false, units: scrapeDomUnits() });
-            snapshot();
-          };
-          if (delay) setTimeout(apply, delay);
-          else apply();
+        let unitsDone = false;
+        const currentSeries = () => ((latestAnimeSeries && latestAnimeSeries.key === sm[1]) ? latestAnimeSeries : series);
+        const pushUnits = (units) => {
+          if (pageKey !== key) return;
+          setFacts({ series: currentSeries(), unitsBusy: false, units });
+          snapshot();
         };
-        fetchAnimeUnits(sm[1], { target: readTargetHint() || 1 })
-          .then((units) => {
-            if (pageKey !== key) return;
-            const current = (latestAnimeSeries && latestAnimeSeries.key === sm[1]) ? latestAnimeSeries : series;
-            if (units.length) {
-              setFacts({ series: current, unitsBusy: false, units });
-              snapshot();
-            } else {
-              // SPA may still be rendering episode links in the DOM.
-              finishWithDomUnits(2000);
+        const finishUnits = (units) => {
+          if (pageKey !== key || unitsDone) return;
+          unitsDone = true;
+          pushUnits(units);
+        };
+        const waitForDomReady = () => new Promise((resolve) => {
+          if (document.readyState !== 'loading') { resolve(); return; }
+          let done = false;
+          const go = () => { if (!done) { done = true; resolve(); } };
+          try {
+            document.addEventListener('DOMContentLoaded', go, { once: true });
+            window.addEventListener('load', go, { once: true });
+          } catch (e) {}
+          setTimeout(go, 1200);
+          setTimeout(go, 2500);
+        });
+        // The API sits behind Cloudflare and can answer 403 for a while (or
+        // the page's own request can be the one that fails).  Keep retrying
+        // with backoff while also polling the episode links the site renders
+        // itself, so a transient rejection doesn't leave the app with "no
+        // episodes found".
+        const loadUnits = async () => {
+          await waitForDomReady();
+          let loggedFailure = false;
+          for (let round = 0; round < 6 && pageKey === key && !unitsDone; round++) {
+            if (round > 0) await sleep(round === 1 ? 900 : (round === 2 ? 1800 : 3000));
+            if (pageKey !== key || unitsDone) return;
+            try {
+              const units = await fetchAnimeUnits(sm[1], { target: readTargetHint() || 1, tries: 2 });
+              if (units.length) { finishUnits(units); return; }
+            } catch (e) {
+              if (!loggedFailure) {
+                loggedFailure = true;
+                post({ type: 'log', msg: 'AnimePahe episode list API failed: ' + ((e && e.message) || e) });
+              }
             }
-          })
-          .catch((e) => {
-            post({ type: 'log', msg: 'AnimePahe episode list API failed: ' + ((e && e.message) || e) });
-            finishWithDomUnits(2000);
-          });
+            if (pageKey !== key || unitsDone) return;
+            const domUnits = scrapeDomUnits();
+            if (domUnits.length) { finishUnits(domUnits); return; }
+          }
+          if (pageKey !== key || unitsDone) return;
+          finishUnits([]);
+          // Last resort: keep watching for the list to appear/recover while
+          // the user stays on this series page (for ~60s after giving up).
+          let late = 0;
+          const latePoll = () => {
+            if (pageKey !== key || late >= 12) return;
+            setTimeout(() => {
+              if (pageKey !== key) return;
+              late += 1;
+              const domUnits = scrapeDomUnits();
+              if (domUnits.length) { pushUnits(domUnits); return; }
+              fetchAnimeUnits(sm[1], { target: readTargetHint() || 1, tries: 1 })
+                .then((units) => {
+                  if (pageKey !== key) return;
+                  if (units.length) pushUnits(units);
+                  else latePoll();
+                })
+                .catch(() => latePoll());
+            }, 5000);
+          };
+          latePoll();
+        };
+        loadUnits();
       } else if (facts.series && facts.series.key === sm[1]) {
         if (seriesTitle && facts.series.title !== seriesTitle) {
           setFacts(Object.assign({}, facts, { series }));
@@ -730,10 +821,7 @@ AGENT_JS_TEMPLATE = r"""
         }
         return cands;
       };
-      const fetchCands = (q) => fetch(origin + '/api?m=search&q=' + encodeURIComponent(q), {
-        credentials: 'include',
-        headers: { 'Accept': 'application/json' },
-      })
+      const fetchCands = (q) => animeApiFetch(origin + '/api?m=search&q=' + encodeURIComponent(q))
         .then((res) => {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
@@ -844,15 +932,20 @@ AGENT_JS_TEMPLATE = r"""
 
   const snapshot = () => {
     try {
+      const dbg = (() => {
+        if (!window.__atDebugSnapshot) return { ready: document.readyState };
+        try { return { ready: document.readyState, bg: getComputedStyle(document.body || document.documentElement).backgroundColor, textLen: document.body ? document.body.innerText.length : -1, bodyLen: document.body ? document.body.innerHTML.length : -1, htmlLen: document.documentElement ? document.documentElement.outerHTML.length : -1 }; } catch (e) { return { err: String(e) }; }
+      })();
       const payload = {
         type: 'snapshot',
+        docId,
         top: inTop,
         href: location.href,
         title: document.title,
         visibility: document.visibilityState || 'visible',
         videos: collectVideos(),
         factsVersion,
-        dbg: (() => { try { return { ready: document.readyState, bg: getComputedStyle(document.body || document.documentElement).backgroundColor, textLen: document.body ? document.body.innerText.length : -1, bodyLen: document.body ? document.body.innerHTML.length : -1, htmlLen: document.documentElement ? document.documentElement.outerHTML.length : -1 }; } catch (e) { return { err: String(e) }; } })(),
+        dbg,
       };
       if (factsVersion !== sentFactsVersion) {
         payload.facts = facts;
@@ -897,7 +990,10 @@ AGENT_JS_TEMPLATE = r"""
 
 
 def build_agent_js() -> str:
-    return AGENT_JS_TEMPLATE
+    js = AGENT_JS_TEMPLATE
+    if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+        js = "window.__atDebugSnapshot = true;\n" + js
+    return js
 
 
 # ---------------------------------------------------------------------------
@@ -959,8 +1055,9 @@ class ManagedBrowser:
         self._frames: list = []
         self._permission_denied = None
         self._last_nav_seq = 0
-        self._last_overlay_key = None
+        self._overlay_state = None
         self._top_href = ""
+        self._top_doc_id = ""
         self._filters = adblock.load_filters(self.adblock_dir, download=False)
         self._stop = threading.Event()
         self._fatal: str | None = None
@@ -1080,8 +1177,6 @@ class ManagedBrowser:
             self.log.debug("Could not hook child frame", exc_info=True)
 
     def _inject_frame_agent(self, frame) -> None:
-        if os.getenv("ANIME_TRACKER_NO_FRAME_AGENT") == "1":
-            return
         try:
             frame.ExecuteScriptAsync(build_agent_js())
         except Exception:
@@ -1303,6 +1398,7 @@ class ManagedBrowser:
                     facts = previous.get("facts") if isinstance(previous.get("facts"), dict) else {}
                 snapshot = {
                     "frameId": frame_id,
+                    "docId": str(data.get("docId") or ""),
                     "top": bool(data.get("top")),
                     "href": str(data.get("href") or ""),
                     "title": str(data.get("title") or ""),
@@ -1313,8 +1409,11 @@ class ManagedBrowser:
                     "received": time.time(),
                 }
                 self._snapshots[frame_id] = snapshot
-                if snapshot["top"] and snapshot["href"] != self._top_href:
+                if snapshot["top"] and (
+                    snapshot["href"] != self._top_href or snapshot["docId"] != self._top_doc_id
+                ):
                     self._top_href = snapshot["href"]
+                    self._top_doc_id = snapshot["docId"]
                     # New top document: forget stale subframe snapshots.
                     for other in list(self._snapshots):
                         if other != frame_id:
@@ -1372,16 +1471,15 @@ class ManagedBrowser:
         except Exception:
             self.log.exception("Could not schedule navigation")
 
-    def _evaluate(self, script: str) -> None:
+    def _evaluate(self, script: str):
         try:
             if self._window is not None:
-                self._window.evaluate_js(script)
+                return self._window.evaluate_js(script)
         except Exception:
             pass
+        return None
 
     def _push_overlay(self, overlay) -> None:
-        if os.getenv("ANIME_TRACKER_NO_OVERLAY") == "1":
-            return
         if overlay is None:
             key = None
         else:
@@ -1390,15 +1488,20 @@ class ManagedBrowser:
             except Exception:
                 key = None
         with self._lock:
-            changed = key != self._last_overlay_key or self._top_href != getattr(self, "_overlay_href", None)
-            if not changed:
+            state = (key, self._top_href, self._top_doc_id)
+            if state == self._overlay_state:
                 return
-            self._last_overlay_key = key
-            self._overlay_href = self._top_href
         payload_js = "null" if overlay is None else json.dumps(overlay)
-        self._evaluate(
-            "try { if (window.__atSetOverlay) window.__atSetOverlay(" + payload_js + "); } catch (e) {}"
+        applied = self._evaluate(
+            "(function(){try{if(typeof window.__atSetOverlay==='function'){window.__atSetOverlay("
+            + payload_js
+            + ");return true;}}catch(e){}return false;})()"
         )
+        # Only remember the overlay as shown once the page agent confirmed it;
+        # a push racing with navigation is retried on the next observe tick.
+        if applied:
+            with self._lock:
+                self._overlay_state = state
 
     # ------------------------------------------------------------- worker
     def _post(self, payload: dict) -> dict | None:

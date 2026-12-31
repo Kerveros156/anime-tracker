@@ -1134,3 +1134,53 @@ def test_managed_browser_host_policy_and_agent_guards():
     assert "FakeNotification" in agent
     assert "cleanAdOverlays" in agent
     assert "AD_OVERLAY_RE" in agent
+    # Overlay host must never be attached to the Document node itself (a push
+    # racing with navigation would turn it into documentElement / blank page).
+    assert "document).appendChild(" not in agent
+    assert "const parent = document.body || document.documentElement;" in agent
+    assert "overlayRetryTimer" in agent
+    assert "docId" in agent
+    # AnimePahe episode-list loading keeps retrying / falls back to the DOM.
+    assert "X-Requested-With" in agent
+    assert "res.status === 403" in agent
+    assert "latePoll" in agent
+
+
+def test_push_overlay_retries_until_page_agent_confirms(tmp_path):
+    import logging
+
+    import tracking_browser
+
+    browser = tracking_browser.ManagedBrowser(
+        api_base="http://127.0.0.1:9",
+        session_id="s1",
+        data_dir=tmp_path,
+        logger_=logging.getLogger("test.tracking_browser"),
+    )
+    browser._top_href = "https://animepahe.pw/play/x/y"
+    browser._top_doc_id = "doc1"
+    calls = []
+    results = [False, False, True]
+
+    def fake_evaluate(script):
+        calls.append(script)
+        return results.pop(0) if results else True
+
+    browser._evaluate = fake_evaluate
+    overlay = {"id": "o1", "title": "Hi", "body": "Body", "actions": []}
+
+    browser._push_overlay(overlay)
+    assert len(calls) == 1
+    # Not confirmed by the page agent yet -> must be retried next tick.
+    browser._push_overlay(overlay)
+    assert len(calls) == 2
+    browser._push_overlay(overlay)
+    assert len(calls) == 3
+    # Confirmed on this document -> no redundant pushes.
+    browser._push_overlay(overlay)
+    assert len(calls) == 3
+    # A new document (navigation/reload) re-pushes the same overlay.
+    browser._top_doc_id = "doc2"
+    browser._push_overlay(overlay)
+    assert len(calls) == 4
+    assert "__atSetOverlay" in calls[-1]
