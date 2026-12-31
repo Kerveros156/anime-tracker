@@ -852,6 +852,7 @@ AGENT_JS_TEMPLATE = r"""
         visibility: document.visibilityState || 'visible',
         videos: collectVideos(),
         factsVersion,
+        dbg: (() => { try { return { ready: document.readyState, bg: getComputedStyle(document.body || document.documentElement).backgroundColor, textLen: document.body ? document.body.innerText.length : -1, bodyLen: document.body ? document.body.innerHTML.length : -1, htmlLen: document.documentElement ? document.documentElement.outerHTML.length : -1 }; } catch (e) { return { err: String(e) }; } })(),
       };
       if (factsVersion !== sentFactsVersion) {
         payload.facts = facts;
@@ -1020,6 +1021,14 @@ class ManagedBrowser:
             # embeds (e.g. kwik.cx) live in such frames.
             core.FrameCreated += self._on_frame_created
             core.NavigationStarting += self._on_navigation_starting
+            try:
+                core.NavigationCompleted += self._on_navigation_completed
+            except Exception:
+                pass
+            try:
+                core.WebResourceResponseReceived += self._on_response_received
+            except Exception:
+                pass
             core.Settings.AreDefaultContextMenusEnabled = False
             core.Settings.IsStatusBarEnabled = False
             core.Settings.AreDevToolsEnabled = bool(os.getenv("ANIME_TRACKER_TRACKING_DEVTOOLS") == "1")
@@ -1071,6 +1080,8 @@ class ManagedBrowser:
             self.log.debug("Could not hook child frame", exc_info=True)
 
     def _inject_frame_agent(self, frame) -> None:
+        if os.getenv("ANIME_TRACKER_NO_FRAME_AGENT") == "1":
+            return
         try:
             frame.ExecuteScriptAsync(build_agent_js())
         except Exception:
@@ -1088,6 +1099,13 @@ class ManagedBrowser:
             uri = str(args.Uri)
         except Exception:
             return
+        if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+            self.log.info(
+                "Nav start: %s redirect=%s kind=%s",
+                uri[:180],
+                getattr(args, "IsRedirected", "?"),
+                getattr(args, "NavigationKind", "?"),
+            )
         host = (urlparse(uri).hostname or "").lower()
         if uri.startswith(("http://", "https://")) and not _allowed_host(host):
             # Keep the managed window on content/player hosts; block top-level
@@ -1099,6 +1117,76 @@ class ManagedBrowser:
         # A new document is loading; old DOM facts/videos are stale.
         with self._lock:
             self._snapshots.clear()
+
+    def _on_navigation_completed(self, sender, args) -> None:
+        if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+            try:
+                self.log.info(
+                    "Nav done: ok=%s err=%s source=%s",
+                    getattr(args, "IsSuccess", "?"),
+                    getattr(args, "WebErrorStatus", "?"),
+                    str(getattr(sender, "Source", "?"))[:180],
+                )
+            except Exception:
+                pass
+
+    def _on_response_received(self, _sender, args) -> None:
+        if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") != "1":
+            return
+        try:
+            req = args.Request
+            resp = args.Response
+            uri = str(req.Uri)
+            ctx = str(getattr(args, "ResourceContext", ""))
+            if "Document" not in ctx and "/play/" not in uri and "/anime/" not in uri:
+                return
+            def header(name: str) -> str:
+                try:
+                    if resp.Headers.Contains(name):
+                        return str(resp.Headers.GetHeader(name))
+                except Exception:
+                    pass
+                return ""
+
+            self.log.info(
+                "Response: %s status=%s ctx=%s ct=%s len=%s enc=%s cf=%s loc=%s",
+                uri[:150],
+                getattr(resp, "StatusCode", "?"),
+                ctx,
+                header("content-type")[:80],
+                header("content-length"),
+                header("content-encoding"),
+                header("cf-mitigated")[:40],
+                header("location")[:120],
+            )
+            if "/play/" in uri or "/anime/" in uri or "Document" in ctx:
+                try:
+                    from System import Action
+                    from System.IO import Stream, StreamReader
+                    from System.Threading.Tasks import Task
+
+                    def read_body(task) -> None:
+                        try:
+                            stream = task.Result
+                            text = ""
+                            if stream is not None:
+                                reader = StreamReader(stream)
+                                text = str(reader.ReadToEnd())
+                            self.log.info(
+                                "Document body: %s len=%d head=%r",
+                                uri[:150],
+                                len(text),
+                                text[:260],
+                            )
+                        except Exception as exc:
+                            self.log.info("Document body read failed: %s", exc)
+
+                    task = resp.GetContentAsync()
+                    task.ContinueWith(Action[Task[Stream]](read_body))
+                except Exception as exc:
+                    self.log.info("Could not read document body: %s", exc)
+        except Exception:
+            pass
 
     def _on_new_window(self, _sender, args) -> None:
         try:
@@ -1196,13 +1284,15 @@ class ManagedBrowser:
                     if isinstance(v, dict)
                 )
                 self.log.info(
-                    "snapshot frame=%s top=%s href=%s videos=%d[%s] facts=%s",
+                    "snapshot frame=%s top=%s href=%s title=%r videos=%d[%s] facts=%s dbg=%s",
                     str(data.get("frameId") or "")[:12],
                     bool(data.get("top")),
                     str(data.get("href") or "")[:120],
+                    str(data.get("title") or "")[:80],
                     len(vids),
                     vid_text,
                     ",".join(sorted((data.get("facts") or {}).keys())) if isinstance(data.get("facts"), dict) else "",
+                    json.dumps(data.get("dbg") or {}),
                 )
             frame_id = str(data.get("frameId") or "top")
             with self._lock:
@@ -1290,6 +1380,8 @@ class ManagedBrowser:
             pass
 
     def _push_overlay(self, overlay) -> None:
+        if os.getenv("ANIME_TRACKER_NO_OVERLAY") == "1":
+            return
         if overlay is None:
             key = None
         else:
