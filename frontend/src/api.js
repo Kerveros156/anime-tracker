@@ -157,6 +157,17 @@ export const api = {
     return request(`/api/anilist/search?${params.toString()}`, { signal })
   },
 
+  getTrackingStatus: (signal) => request('/api/tracking/status', { signal }),
+  setTrackingFeature: (action) =>
+    request('/api/tracking/feature', { method: 'POST', body: { action } }),
+  openTracking: (entryId) =>
+    request('/api/tracking/open', { method: 'POST', body: { entry_id: entryId } }),
+  closeTracking: () => request('/api/tracking/close', { method: 'POST' }),
+  linkTracking: (payload) => request('/api/tracking/link', { method: 'POST', body: payload }),
+  unlinkTracking: (entryId) => request(`/api/tracking/link/${entryId}`, { method: 'DELETE' }),
+  undoTrackingEvent: (eventId) =>
+    request(`/api/tracking/events/${eventId}/undo`, { method: 'POST' }),
+
   listEntries: (signal) => request('/api/entries', { signal }),
   listStatus: (signal) => request('/api/status', { signal }),
   addEntry: (payload) => request('/api/entries', { method: 'POST', body: payload }),

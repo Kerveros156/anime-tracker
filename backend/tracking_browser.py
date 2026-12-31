@@ -1,0 +1,1493 @@
+"""Managed tracking browser subprocess (pywebview + WebView2).
+
+Launched by ``app.tracking`` only while the optional Watch/Read tracking
+feature is enabled.  The window is a real Chromium/WebView2 view with its own
+profile so the sites' actual players and readers work.  An injected agent in
+every frame reports page facts (series, unit pages, episode/chapter lists,
+video state and visibility) back to the local backend over loopback HTTP; the
+backend decides when to link a series and when to advance progress.
+
+Network requests to known ad/tracker domains (EasyList + EasyPrivacy domain
+rules) are blocked with WebView2's WebResourceRequested API.  The window has no
+browser chrome and closes with the session; the profile and filter cache live
+under ``<data_dir>/tracking`` and are deleted by Settings -> Remove.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+from urllib.parse import urlparse
+
+BACKEND_DIR = Path(__file__).resolve().parent
+if str(BACKEND_DIR) not in sys.path:
+    sys.path.insert(0, str(BACKEND_DIR))
+
+from app import adblock, config  # noqa: E402
+
+logger = logging.getLogger("anime_tracker.tracking_browser")
+
+WINDOW_TITLE = "Anime Tracker - Watch / Read"
+
+# Hosts that must never be blocked: the content sites, their image/reader CDNs
+# and common video host/player domains (plus media requests, filtered below).
+SITE_HOST_SUFFIXES = (
+    "weebcentral.com",
+    "compsci88.com",
+    "animepahe.pw",
+    "animepahe.ru",
+    "animepahe.com",
+    "animepahe.org",
+    "animepahe.si",
+)
+PLAYER_HOST_PREFIXES = (
+    "kwik.",
+    "filemoon.",
+    "streamtape.",
+    "dood.",
+    "voe.",
+    "vidhide.",
+    "mp4upload.",
+    "mega.nz",
+    "googlevideo.com",
+    "pbcdn.",
+    "cdnfile.",
+    "challenges.cloudflare.com",
+)
+
+# Static asset hosts the genuine site markup needs (Bootstrap/jQuery/icons).
+# Everything else outside SITE/PLAYER hosts is treated as an ad/tracker and
+# blocked, even if its rotating domain is not in a filter list yet.
+ASSET_HOST_SUFFIXES = (
+    "cdn.jsdelivr.net",
+)
+
+
+def _allowed_host(host: str) -> bool:
+    host = (host or "").lower().strip(".")
+    if not host:
+        return False
+    for suffix in SITE_HOST_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return True
+    for prefix in PLAYER_HOST_PREFIXES:
+        if host.startswith(prefix) or host == prefix.rstrip("."):
+            return True
+    return False
+
+
+def _asset_host(host: str) -> bool:
+    host = (host or "").lower().strip(".")
+    if not host:
+        return False
+    for suffix in ASSET_HOST_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return True
+    return False
+
+
+def _navigable_site_host(host: str) -> bool:
+    host = (host or "").lower().strip(".")
+    for suffix in SITE_HOST_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Injected page agent
+# ---------------------------------------------------------------------------
+
+AGENT_JS_TEMPLATE = r"""
+(() => {
+  if (window.__atAgentLoaded) return;
+  window.__atAgentLoaded = true;
+
+  const inTop = (() => { try { return window.top === window; } catch (e) { return false; } })();
+  const frameId = 'f' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const post = (payload) => {
+    try {
+      payload.at = true;
+      payload.frameId = frameId;
+      payload.ts = Date.now();
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(payload);
+      }
+    } catch (e) {}
+  };
+  if (!inTop) post({ type: 'debug', msg: 'frame init ' + String(location.href || '').slice(0, 140) });
+  // Popup and fake-notification prompts are the main ad nuisance on video
+  // hosts. The managed window has no tabs, so window.open is a no-op, and the
+  // Notification permission is always denied (no deceptive "Allow" prompt).
+  try {
+    const noOpen = function () { return null; };
+    try { Object.defineProperty(window, 'open', { value: noOpen, writable: false, configurable: false }); }
+    catch (e) { try { window.open = noOpen; } catch (e2) {} }
+  } catch (e) {}
+  try {
+    const FakeNotification = function () {};
+    FakeNotification.permission = 'denied';
+    FakeNotification.requestPermission = function () { return Promise.resolve('denied'); };
+    try { Object.defineProperty(window, 'Notification', { value: FakeNotification, writable: false, configurable: false }); }
+    catch (e) { try { window.Notification = FakeNotification; } catch (e2) {} }
+  } catch (e) {}
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const cleanTitle = (s) => norm(s).replace(/^(?:official|read first|read last|premium)\s+/i, '').trim();
+
+  // ---------------------------------------------------------------- overlay UI
+  let overlayKey = '';
+  let overlayTimer = null;
+  const renderOverlay = (overlay) => {
+    if (!inTop) return;
+    const nextKey = overlay ? JSON.stringify(overlay) : '';
+    if (nextKey === overlayKey) return;
+    overlayKey = nextKey;
+    if (overlayTimer) { clearTimeout(overlayTimer); overlayTimer = null; }
+    const existing = document.getElementById('anime-tracker-overlay-host');
+    if (!overlay) { if (existing) existing.remove(); return; }
+    let host = existing;
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'anime-tracker-overlay-host';
+      host.style.cssText = 'position:fixed;z-index:2147483647;right:14px;bottom:14px;left:14px;max-width:430px;margin-left:auto;pointer-events:none;font-family:system-ui,-apple-system,"Segoe UI",sans-serif;';
+      (document.documentElement || document.body || document).appendChild(host);
+    }
+    const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    const tone = overlay.tone || 'brand';
+    const accent = tone === 'success' ? '#047857' : tone === 'warn' ? '#b45309' : '#6d28d9';
+    const bg = tone === 'success' ? '#ecfdf5' : tone === 'warn' ? '#fffbeb' : '#f5f3ff';
+    root.innerHTML = '';
+    const card = document.createElement('div');
+    card.style.cssText = 'pointer-events:auto;background:#fffdf8;border:2px solid #1a1a1a;border-radius:14px;box-shadow:0 12px 34px rgba(0,0,0,.28);overflow:hidden;color:#172018;';
+    const head = document.createElement('div');
+    head.style.cssText = 'padding:11px 14px 9px;background:' + bg + ';border-bottom:1.5px solid rgba(26,26,26,.14);';
+    const brand = document.createElement('div');
+    brand.textContent = 'Anime Tracker';
+    brand.style.cssText = 'font-size:10px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;color:' + accent + ';margin-bottom:4px;';
+    const titleEl = document.createElement('div');
+    titleEl.textContent = overlay.title || '';
+    titleEl.style.cssText = 'font-size:15px;font-weight:800;line-height:1.25;';
+    head.append(brand, titleEl);
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'padding:11px 14px 13px;';
+    if (overlay.body) {
+      const body = document.createElement('div');
+      body.textContent = overlay.body;
+      body.style.cssText = 'font-size:12.5px;line-height:1.5;color:#3c463d;white-space:pre-wrap;';
+      wrap.appendChild(body);
+    }
+    const actions = Array.isArray(overlay.actions) ? overlay.actions : [];
+    if (actions.length) {
+      const btnWrap = document.createElement('div');
+      btnWrap.style.cssText = 'display:flex;flex-direction:column;gap:7px;margin-top:11px;';
+      for (const act of actions) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = act.label || 'OK';
+        btn.style.cssText = 'cursor:pointer;border-radius:9px;padding:8px 11px;font-size:12.5px;font-weight:700;text-align:left;border:1.5px solid ' + (act.primary ? '#1a1a1a' : 'rgba(26,26,26,.3)') + ';background:' + (act.primary ? '#1a1a1a' : '#fffdf8') + ';color:' + (act.primary ? '#fffdf8' : '#172018') + ';';
+        btn.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          post({ type: 'action', action: act.id, value: act.value === undefined ? null : act.value });
+        });
+        btnWrap.appendChild(btn);
+      }
+      wrap.appendChild(btnWrap);
+    }
+    card.append(head, wrap);
+    root.appendChild(card);
+    if (overlay.autoHideMs) {
+      const ms = Number(overlay.autoHideMs) || 4200;
+      overlayTimer = setTimeout(() => {
+        overlayKey = '';
+        const el = document.getElementById('anime-tracker-overlay-host');
+        if (el) el.remove();
+      }, ms);
+    }
+  };
+  window.__atSetOverlay = renderOverlay;
+
+  // ---------------------------------------------------------------- facts
+  let pageKey = '';
+  let facts = {};
+  let factsVersion = 0;
+  let sentFactsVersion = -1;
+  let lastFactsJson = '{}';
+  let latestWeebSeries = null;
+  let latestAnimeSeries = null;
+  let autoLoadKey = '';
+  const setFacts = (next) => {
+    const obj = next || {};
+    let json = '';
+    try { json = JSON.stringify(obj); } catch (e) { json = ''; }
+    if (json && json === lastFactsJson) return;
+    lastFactsJson = json;
+    facts = obj;
+    factsVersion += 1;
+  };
+
+  const fetchText = async (url, headers) => {
+    const res = await fetch(url, { credentials: 'include', headers: headers || {} });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    return await res.text();
+  };
+
+  const parseWeebSearch = (html) => {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const out = [];
+    const seen = new Set();
+    const anchors = doc.querySelectorAll('a[href*="/series/"]');
+    for (const a of anchors) {
+      let url;
+      try { url = new URL(a.getAttribute('href'), location.origin).href; } catch (e) { continue; }
+      const m = url.match(/^https?:\/\/(?:www\.)?weebcentral\.com\/series\/([A-Za-z0-9]+)/i);
+      if (!m) continue;
+      const canonical = location.origin + '/series/' + m[1];
+      if (seen.has(canonical)) continue;
+      const title = cleanTitle(a.textContent || a.getAttribute('title') || '');
+      if (!title) continue;
+      const card = a.closest('article') || a.closest('.bg-base-300') || a.parentElement;
+      let context = card ? norm(card.textContent) : title;
+      if (context.length > 420) context = context.slice(0, 420);
+      const yearMatch = context.match(/year\s*:?\s*((?:19|20)\d{2})/i);
+      seen.add(canonical);
+      out.push({
+        url: canonical,
+        title,
+        context,
+        year: yearMatch ? Number(yearMatch[1]) : undefined,
+      });
+    }
+    return out;
+  };
+
+  const collectWeebSeriesUnitsFromDoc = (root, base) => {
+    const out = [];
+    const seen = new Set();
+    for (const a of root.querySelectorAll('a[href*="/chapters/"]')) {
+      let url;
+      try { url = new URL(a.getAttribute('href'), base).href; } catch (e) { continue; }
+      if (seen.has(url)) continue;
+      const text = norm(a.textContent || '');
+      const m = text.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i);
+      if (!m) continue;
+      const num = Number(m[1]);
+      if (!Number.isFinite(num)) continue;
+      seen.add(url);
+      out.push({ url, number: num, label: 'Chapter ' + m[1] });
+    }
+    return out;
+  };
+
+  const refreshWeebcentral = () => {
+    const path = location.pathname;
+    const origin = location.origin;
+
+    let m = path.match(/^\/chapters\/([A-Za-z0-9]+)/i);
+    if (m) {
+      pageKey = 'ch:' + m[1];
+      const titleParts = String(document.title || '').split('|').map(norm).filter(Boolean);
+      let label = titleParts.find((p) => /chapter/i.test(p)) || '';
+      let numMatch = label.match(/([0-9]+(?:\.[0-9]+)?)/);
+      let number = numMatch ? Number(numMatch[1]) : null;
+      if (number === null) {
+        const h1 = document.querySelector('h1');
+        const text = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1200) : ''));
+        const mm = text.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i);
+        if (mm) { number = Number(mm[1]); label = 'Chapter ' + mm[1]; }
+      }
+      let seriesKey = '';
+      let seriesUrl = '';
+      let seriesTitle = '';
+      for (const a of document.querySelectorAll('a[href*="/series/"]')) {
+        let u;
+        try { u = new URL(a.getAttribute('href'), origin); } catch (e) { continue; }
+        const sm = u.pathname.match(/^\/series\/([A-Za-z0-9]+)/i);
+        if (!sm || sm[1].toLowerCase() === 'random') continue;
+        seriesKey = sm[1];
+        seriesUrl = origin + '/series/' + seriesKey;
+        seriesTitle = cleanTitle(a.textContent || '');
+        break;
+      }
+      if (!seriesTitle) {
+        seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/chapter/i.test(p))[0] || '';
+      }
+      if (number !== null && seriesKey) {
+        setFacts({
+          pageUnit: {
+            number,
+            label: label || ('Chapter ' + number),
+            seriesKey,
+            seriesUrl,
+            seriesTitle,
+          },
+        });
+      }
+      return;
+    }
+
+    m = path.match(/^\/series\/([A-Za-z0-9]+)/i);
+    if (m) {
+      const key = 'series:' + m[1];
+      const h1 = document.querySelector('h1');
+      const title = cleanTitle((h1 && h1.textContent) || String(document.title || '').split('|')[0] || '');
+      const seriesUrl = origin + '/series/' + m[1];
+      const series = { key: m[1], url: seriesUrl, title };
+      latestWeebSeries = series;
+      if (key !== pageKey) {
+        pageKey = key;
+        setFacts({ series, unitsBusy: true, units: [] });
+        fetchText(seriesUrl + '/full-chapter-list', { 'HX-Request': 'true' })
+          .then((html) => {
+            if (pageKey !== key) return;
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            let units = collectWeebSeriesUnitsFromDoc(doc, origin);
+            if (!units.length) units = collectWeebSeriesUnitsFromDoc(document, origin);
+            const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
+            setFacts({ series: current, unitsBusy: false, units });
+            snapshot();
+          })
+          .catch(() => {
+            if (pageKey !== key) return;
+            const units = collectWeebSeriesUnitsFromDoc(document, origin);
+            const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
+            setFacts({ series: current, unitsBusy: false, units });
+            snapshot();
+          });
+      } else if (facts.series && facts.series.key === m[1]) {
+        if (title && facts.series.title !== title) {
+          setFacts(Object.assign({}, facts, { series }));
+        }
+      }
+      return;
+    }
+
+    if (/^\/search/i.test(path)) {
+      const params = new URLSearchParams(location.search);
+      const searchInput = document.querySelector('#advanced-search-form input[name="text"], input[name="text"], input[name="query"], input[name="q"]');
+      let query = (searchInput && searchInput.value ? searchInput.value : '').trim()
+        || (params.get('text') || params.get('query') || params.get('q') || '').trim();
+      const key = 'search:' + query.toLowerCase();
+      if (key !== pageKey) {
+        pageKey = key;
+        if (!query) {
+          setFacts({ searchDone: false, searchCandidates: [] });
+          return;
+        }
+        setFacts({ searchDone: false });
+        const url = origin + '/search/data?display_mode=Full+Display&text=' + encodeURIComponent(query) + '&sort=Best+Match';
+        fetchText(url, { 'HX-Request': 'true' })
+          .then((html) => {
+            if (pageKey !== key) return;
+            let candidates = parseWeebSearch(html);
+            if (!candidates.length) candidates = parseWeebSearch(document.documentElement.innerHTML);
+            setFacts({ searchDone: true, searchCandidates: candidates, searchError: false });
+            snapshot();
+          })
+          .catch(() => {
+            if (pageKey !== key) return;
+            const candidates = parseWeebSearch(document.documentElement.innerHTML);
+            setFacts({ searchDone: true, searchCandidates: candidates, searchError: candidates.length === 0 });
+            snapshot();
+          });
+        return;
+      }
+      if (facts && facts.searchDone && (!facts.searchCandidates || !facts.searchCandidates.length)) {
+        const cands = parseWeebSearch(document.documentElement.innerHTML);
+        if (cands.length) setFacts({ searchDone: true, searchCandidates: cands, searchError: false });
+      }
+      return;
+    }
+
+    if (pageKey !== 'weeb:other') {
+      pageKey = 'weeb:other';
+      setFacts({});
+    }
+  };
+
+  // ---------------------------------------------------------------- animepahe
+  const scrapeAnimeSearchLinks = (root) => {
+    const out = [];
+    const seen = new Set();
+    for (const a of root.querySelectorAll('a[href*="/anime/"]')) {
+      let u;
+      try { u = new URL(a.getAttribute('href'), location.origin); } catch (e) { continue; }
+      const m = u.pathname.match(/^\/anime\/([0-9a-fA-F-]+)/);
+      if (!m) continue;
+      const key = m[1];
+      if (seen.has(key)) continue;
+      const title = cleanTitle(a.textContent || a.getAttribute('title') || '');
+      if (!title) continue;
+      const card = a.closest('.col, .anime-card, article, li') || a.parentElement;
+      let context = card ? norm(card.textContent) : title;
+      if (context.length > 300) context = context.slice(0, 300);
+      const yearMatch = context.match(/((?:19|20)\d{2})/);
+      seen.add(key);
+      out.push({
+        url: location.origin + '/anime/' + key,
+        title,
+        context,
+        year: yearMatch ? Number(yearMatch[1]) : undefined,
+      });
+    }
+    return out;
+  };
+
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const readTargetHint = () => {
+    try {
+      const m = String(location.hash || '').match(/at-target=(\d+)/);
+      return m ? Math.max(1, Number(m[1])) : null;
+    } catch (e) { return null; }
+  };
+  const fetchAnimePage = async (key, page) => {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(
+          location.origin + '/api?m=release&id=' + encodeURIComponent(key) + '&sort=episode_asc&page=' + page,
+          { credentials: 'include', headers: { 'Accept': 'application/json' } },
+        );
+        if (res.status === 429 || res.status >= 500) {
+          lastErr = new Error('HTTP ' + res.status);
+          const retryAfter = Number(res.headers.get('retry-after') || 0);
+          await sleep(Math.max(1500 * (attempt + 1), Math.min(10000, retryAfter * 1000)));
+          continue;
+        }
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const ct = String(res.headers.get('content-type') || '');
+        if (ct.indexOf('json') === -1) throw new Error('Non-JSON response (site check?)');
+        return await res.json();
+      } catch (e) {
+        lastErr = e;
+        await sleep(1000 * (attempt + 1));
+      }
+    }
+    throw lastErr || new Error('Episode list request failed');
+  };
+  const animeUnitsFromPage = (data, key) => {
+    const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : (Array.isArray(data.results) ? data.results : []));
+    const units = [];
+    for (const item of items) {
+      const session = item.session || item.episode_session || item.slug;
+      const ep = Number(item.episode);
+      if (!session || !Number.isFinite(ep)) continue;
+      units.push({
+        url: location.origin + '/play/' + key + '/' + session,
+        number: ep,
+        label: 'Episode ' + ep,
+      });
+    }
+    return { units, lastPage: Number(data && data.last_page) || 1, empty: !items.length };
+  };
+  // AnimePahe paginates releases 30 per page.  Only load the page window that
+  // contains the target episode (plus the following page for "next episode").
+  const fetchAnimeUnits = async (key, opts) => {
+    opts = opts || {};
+    const findSuffix = opts.findUrlSuffix ? String(opts.findUrlSuffix).toLowerCase() : '';
+    let page = 1;
+    let maxPage = 0;
+    if (findSuffix) {
+      maxPage = 50;
+    } else {
+      const target = Math.max(1, Number(opts.target) || 1);
+      page = Math.floor((target - 1) / 30) + 1;
+      maxPage = page + 1;
+    }
+    const units = [];
+    let first = true;
+    while (page <= maxPage) {
+      if (!first) await sleep(300);
+      first = false;
+      const data = await fetchAnimePage(key, page);
+      const parsed = animeUnitsFromPage(data, key);
+      if (findSuffix) {
+        const match = parsed.units.find((u) => u.url.toLowerCase().endsWith(findSuffix));
+        return match ? [match] : [];
+      }
+      units.push(...parsed.units);
+      if (parsed.empty) break;
+      if (page === 1 && maxPage === 2 && parsed.lastPage === 1) break;
+      if (page >= parsed.lastPage) break;
+      page += 1;
+    }
+    return units;
+  };
+
+  const findAnimeSearchInput = () => document.querySelector(
+    'input[name="q"], input[name="query"], input[type="search"], input[placeholder*="Search" i], #search-input'
+  );
+
+  const trySiteSearch = (query) => {
+    const input = findAnimeSearchInput();
+    if (!input) return false;
+    try {
+      input.focus();
+      input.value = query;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  };
+
+  const refreshAnimepahe = () => {
+    const path = location.pathname;
+    const origin = location.origin;
+
+    let pm = path.match(/^\/play\/([0-9a-fA-F-]+)\/([A-Za-z0-9]+)/i);
+    if (pm) {
+      const key = 'play:' + pm[1] + ':' + pm[2];
+      const first = key !== pageKey;
+      pageKey = key;
+      const titleParts = String(document.title || '').split(/\s*[|\u2013\u2014]\s*/).map(norm).filter(Boolean);
+      let seriesTitle = titleParts.find((p) => !/episode|animepahe/i.test(p)) || '';
+      if (!seriesTitle) {
+        const h1 = document.querySelector('h1, .anime-title, .title');
+        if (h1) seriesTitle = cleanTitle(h1.textContent);
+      }
+      const h1 = document.querySelector('h1');
+      const bodyText = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1500) : ''));
+      let number = null;
+      let label = '';
+      const mm = bodyText.match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i)
+        || String(document.title || '').match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i);
+      if (mm) { number = Number(mm[1]); label = 'Episode ' + mm[1]; }
+      const seriesUrl = origin + '/anime/' + pm[1];
+      const build = (num, lbl) => ({
+        pageUnit: { number: num, label: lbl, seriesKey: pm[1], seriesUrl, seriesTitle },
+      });
+      if (number !== null) setFacts(build(number, label));
+      // AnimePahe gates the embedded player behind a "Click to load" tile.
+      // Press it for the user so the real site player starts loading.
+      const loader = document.querySelector('.click-to-load');
+      if (loader && loader.getAttribute('data-url')) {
+        const loaderKey = key + '|' + loader.getAttribute('data-url');
+        if (autoLoadKey !== loaderKey) {
+          autoLoadKey = loaderKey;
+          setTimeout(() => {
+            try {
+              if (pageKey === key && document.querySelector('.click-to-load') === loader) {
+                post({ type: 'debug', msg: 'auto-clicking play loader ' + loaderKey.slice(-24) });
+                loader.click();
+              }
+            } catch (e) {}
+          }, 700);
+        }
+      }
+      if (first) {
+        fetchAnimeUnits(pm[1], { findUrlSuffix: '/' + pm[2].toLowerCase() })
+          .then((units) => {
+            if (pageKey !== key) return;
+            const found = units.find((u) => u.url.toLowerCase().endsWith('/' + pm[2].toLowerCase()));
+            if (found && (number === null || (facts.pageUnit || {}).number !== found.number)) {
+              setFacts(build(found.number, found.label));
+              snapshot();
+            }
+          })
+          .catch((e) => {
+            post({ type: 'log', msg: 'AnimePahe play episode lookup failed: ' + ((e && e.message) || e) });
+          });
+      }
+      return;
+    }
+
+    const sm = path.match(/^\/anime\/([0-9a-fA-F-]+)/i);
+    if (sm) {
+      const key = 'anime:' + sm[1];
+      const first = key !== pageKey;
+      pageKey = key;
+      const h1 = document.querySelector('h1');
+      const seriesTitle = cleanTitle((h1 && h1.textContent) || String(document.title || '').split(/\s*[|\u2013\u2014]\s*/)[0] || '');
+      const seriesUrl = origin + '/anime/' + sm[1];
+      const series = { key: sm[1], url: seriesUrl, title: seriesTitle };
+      latestAnimeSeries = series;
+      if (first) {
+        setFacts({ series, unitsBusy: true, units: [] });
+        const scrapeDomUnits = () => {
+          const units = [];
+          const seen = new Set();
+          for (const a of document.querySelectorAll('a[href*="/play/"]')) {
+            let u;
+            try { u = new URL(a.getAttribute('href'), origin); } catch (e) { continue; }
+            const em = u.pathname.match(/^\/play\/[0-9a-fA-F-]+\/([A-Za-z0-9]+)/i);
+            if (!em || seen.has(u.href)) continue;
+            const txt = norm(a.textContent || '');
+            const nm = txt.match(/([0-9]+(?:\.[0-9]+)?)/);
+            const num = nm ? Number(nm[1]) : null;
+            if (num === null) continue;
+            seen.add(u.href);
+            units.push({ url: u.href, number: num, label: 'Episode ' + num });
+          }
+          return units;
+        };
+        const finishWithDomUnits = (delay) => {
+          const apply = () => {
+            if (pageKey !== key) return;
+            const current = (latestAnimeSeries && latestAnimeSeries.key === sm[1]) ? latestAnimeSeries : series;
+            setFacts({ series: current, unitsBusy: false, units: scrapeDomUnits() });
+            snapshot();
+          };
+          if (delay) setTimeout(apply, delay);
+          else apply();
+        };
+        fetchAnimeUnits(sm[1], { target: readTargetHint() || 1 })
+          .then((units) => {
+            if (pageKey !== key) return;
+            const current = (latestAnimeSeries && latestAnimeSeries.key === sm[1]) ? latestAnimeSeries : series;
+            if (units.length) {
+              setFacts({ series: current, unitsBusy: false, units });
+              snapshot();
+            } else {
+              // SPA may still be rendering episode links in the DOM.
+              finishWithDomUnits(2000);
+            }
+          })
+          .catch((e) => {
+            post({ type: 'log', msg: 'AnimePahe episode list API failed: ' + ((e && e.message) || e) });
+            finishWithDomUnits(2000);
+          });
+      } else if (facts.series && facts.series.key === sm[1]) {
+        if (seriesTitle && facts.series.title !== seriesTitle) {
+          setFacts(Object.assign({}, facts, { series }));
+        }
+      }
+      return;
+    }
+
+    const params = new URLSearchParams(location.search);
+    let query = (params.get('at_query') || params.get('q') || params.get('query') || '').trim();
+    if (!query) {
+      const input = findAnimeSearchInput();
+      if (input && input.value && input.value.trim()) query = input.value.trim();
+    }
+    const key = 'search:' + query.toLowerCase();
+    if (key !== pageKey) {
+      pageKey = key;
+      if (!query) {
+        setFacts({ searchDone: false, searchCandidates: [] });
+        return;
+      }
+      setFacts({ searchDone: false });
+      const finish = (cands, err) => {
+        if (pageKey !== key) return;
+        setFacts({ searchDone: true, searchCandidates: cands, searchError: !!err && !cands.length });
+        snapshot();
+      };
+      fetch(origin + '/api?m=search&q=' + encodeURIComponent(query), {
+        credentials: 'include',
+        headers: { 'Accept': 'application/json' },
+      })
+        .then((res) => {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then((data) => {
+          const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
+          const cands = [];
+          for (const item of items) {
+            // AnimePahe's site routes use the series `session` slug
+            // (a UUID); the numeric `id` is only an internal database key.
+            const id = item.session || item.slug || item.id || item.anime_id;
+            const title = cleanTitle(item.title || item.name || '');
+            if (!id || !title) continue;
+            const context = [
+              item.year ? 'Year: ' + item.year : '',
+              item.type || '',
+              item.status || '',
+            ].filter(Boolean).join(' ');
+            cands.push({
+              url: origin + '/anime/' + id,
+              title,
+              context: context || title,
+              year: item.year || undefined,
+            });
+          }
+          if (cands.length) { finish(cands, false); return; }
+          if (trySiteSearch(query)) setTimeout(() => finish(scrapeAnimeSearchLinks(document), true), 2600);
+          else finish([], true);
+        })
+        .catch(() => {
+          if (trySiteSearch(query)) setTimeout(() => finish(scrapeAnimeSearchLinks(document), true), 2600);
+          else finish([], true);
+        });
+      return;
+    }
+    if (facts && facts.searchDone && (!facts.searchCandidates || !facts.searchCandidates.length) && query) {
+      const cands = scrapeAnimeSearchLinks(document);
+      if (cands.length) setFacts({ searchDone: true, searchCandidates: cands, searchError: false });
+    }
+  };
+
+  // ---------------------------------------------------------------- snapshot
+  const collectVideos = () => {
+    const out = [];
+    let vids = [];
+    try { vids = Array.from(document.querySelectorAll('video')); } catch (e) {}
+    for (const v of vids) {
+      try {
+        out.push({
+          duration: Number(v.duration) || 0,
+          currentTime: Number(v.currentTime) || 0,
+          ended: !!v.ended,
+          paused: !!v.paused,
+        });
+      } catch (e) {}
+    }
+    return out;
+  };
+
+  const detectChallenge = () => {
+    try {
+      const t = String(document.title || '').toLowerCase();
+      if (t === 'just a moment...' || t === 'just a moment' || t.indexOf('attention required') !== -1) return true;
+      if (document.querySelector('#challenge-running, #cf-challenge-running, #challenge-stage, .cf-browser-verification')) return true;
+    } catch (e) {}
+    return false;
+  };
+
+  // Hide in-page ad overlays ("Confirm that you're OVER 18 and click ALLOW",
+  // fake notification gates, ...).  Real Cloudflare/Turnstile checks are
+  // explicitly left alone.
+  const AD_OVERLAY_RE = /(over\s*18|confirm\s+that\s+you.{0,40}(?:allow|18)|click\s+["'\u201c\u201d]?allow|allow\s+(?:notifications?|to\s+(?:view|continue|watch))|enable\s+notifications|show\s+notifications|verify\s+you\s+are\s+(?:human|18|over)|prove\s+you.{0,30}(?:human|robot)|not\s+a\s+robot|age\s+verification|turn\s+on\s+notifications|press\s+allow)/i;
+  const cleanAdOverlays = () => {
+    try {
+      if (/(^|\.)cloudflare\.com$/i.test(location.hostname || '')) return;
+      if (inTop && detectChallenge()) return;
+      const root = document.body;
+      if (!root) return;
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+      let node;
+      let guard = 0;
+      while ((node = walker.nextNode()) && guard++ < 4000) {
+        const text = norm(node.nodeValue || '');
+        if (!text || text.length > 240 || !AD_OVERLAY_RE.test(text)) continue;
+        let el = node.parentElement;
+        if (!el) continue;
+        if (el.closest && el.closest('#anime-tracker-overlay-host')) continue;
+        for (let i = 0; i < 8 && el && el !== document.body && el !== document.documentElement; i++, el = el.parentElement) {
+          let st;
+          try { st = getComputedStyle(el); } catch (e) { break; }
+          const z = parseInt(st.zIndex || '0', 10) || 0;
+          const r = el.getBoundingClientRect();
+          const fixed = st.position === 'fixed';
+          const floating = fixed || (st.position === 'absolute' && z >= 100) || z >= 1000;
+          if (floating && r.width >= 120 && r.height >= 60 && !el.querySelector('video')) {
+            post({ type: 'debug', msg: 'hid ad overlay ' + el.tagName + ' ' + String(el.id || el.className || '').replace(/\s+/g, '.').slice(0, 50) });
+            try { el.style.setProperty('display', 'none', 'important'); } catch (e) { try { el.remove(); } catch (e2) {} }
+            return;
+          }
+        }
+      }
+    } catch (e) {}
+  };
+
+  const snapshot = () => {
+    try {
+      const payload = {
+        type: 'snapshot',
+        top: inTop,
+        href: location.href,
+        title: document.title,
+        visibility: document.visibilityState || 'visible',
+        videos: collectVideos(),
+        factsVersion,
+      };
+      if (factsVersion !== sentFactsVersion) {
+        payload.facts = facts;
+        sentFactsVersion = factsVersion;
+      }
+      post(payload);
+    } catch (e) {}
+  };
+
+  const adapterFor = () => {
+    const host = location.hostname.toLowerCase();
+    if (/(^|\.)weebcentral\.com$/.test(host)) return 'weebcentral';
+    if (/(^|\.)animepahe\.[a-z]+$/.test(host)) return 'animepahe';
+    return '';
+  };
+
+  let lastCleanAt = 0;
+  const tick = () => {
+    try {
+      const nowMs = Date.now();
+      if (nowMs - lastCleanAt > 1200) {
+        lastCleanAt = nowMs;
+        cleanAdOverlays();
+      }
+      if (inTop) {
+        const adapter = adapterFor();
+        if (adapter === 'weebcentral') refreshWeebcentral();
+        else if (adapter === 'animepahe') refreshAnimepahe();
+        else if (pageKey !== 'other') { pageKey = 'other'; setFacts({}); }
+        if (detectChallenge() && !(facts && facts.challenge)) {
+          facts = Object.assign({}, facts, { challenge: true });
+          factsVersion += 1;
+        }
+      }
+      snapshot();
+    } catch (e) {}
+  };
+  tick();
+  setInterval(tick, 900);
+})();
+"""
+
+
+def build_agent_js() -> str:
+    return AGENT_JS_TEMPLATE
+
+
+# ---------------------------------------------------------------------------
+# pywebview / WebView2 helpers
+# ---------------------------------------------------------------------------
+
+
+def _configure_pywebview():
+    """Force pywebview to use EdgeChromium/WebView2 (never MSHTML)."""
+
+    import webview
+    import webview.platforms.winforms as wf
+    from webview.platforms import edgechromium
+
+    wf.is_chromium = True
+    wf.Chromium = edgechromium
+    try:
+        from launcher import _webview2_runtime_path
+
+        runtime = _webview2_runtime_path()
+    except Exception:
+        runtime = None
+    if runtime:
+        webview.settings["WEBVIEW2_RUNTIME_PATH"] = runtime
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = False
+    webview.settings["ALLOW_DOWNLOADS"] = False
+    return webview, wf, edgechromium
+
+
+class ManagedBrowser:
+    def __init__(
+        self,
+        *,
+        api_base: str,
+        session_id: str,
+        data_dir: Path,
+        logger_: logging.Logger,
+    ) -> None:
+        self.api_base = api_base.rstrip("/")
+        self.session_id = session_id
+        self.data_dir = Path(data_dir)
+        self.log = logger_
+        self.tracking_dir = self.data_dir / "tracking"
+        self.profile_dir = self.tracking_dir / "profile"
+        self.adblock_dir = self.tracking_dir / "adblock"
+        self.profile_dir.mkdir(parents=True, exist_ok=True)
+        self.adblock_dir.mkdir(parents=True, exist_ok=True)
+
+        self._lock = threading.Lock()
+        self._snapshots: dict[str, dict] = {}
+        self._actions: list[dict] = []
+        self._blocked = 0
+        self._attached = False
+        self._detached_pywebview = False
+        self._core = None
+        self._wv = None
+        self._browser = None
+        self._window = None
+        self._frames: list = []
+        self._permission_denied = None
+        self._last_nav_seq = 0
+        self._last_overlay_key = None
+        self._top_href = ""
+        self._filters = adblock.load_filters(self.adblock_dir, download=False)
+        self._stop = threading.Event()
+        self._fatal: str | None = None
+        self._client = None
+
+    # ------------------------------------------------------------- filters
+    def _start_filter_refresh(self) -> None:
+        def refresh() -> None:
+            try:
+                updated = adblock.load_filters(self.adblock_dir, download=True)
+                with self._lock:
+                    self._filters = updated
+                self.log.info("Ad filter lists ready: %d domains", len(updated.domains))
+            except Exception:
+                self.log.exception("Could not refresh ad filter lists")
+
+        threading.Thread(target=refresh, name="adblock-refresh", daemon=True).start()
+
+    # ------------------------------------------------------------- webview
+    def _attach(self) -> None:
+        """Runs on the WinForms UI thread once WebView2 is ready."""
+
+        if self._attached:
+            return
+        wv = self._wv
+        if wv is None:
+            return
+        try:
+            core = wv.CoreWebView2
+        except Exception:
+            core = None
+        if core is None:
+            return
+        self._core = core
+        self._attached = True
+        self._detach_pywebview()
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2WebResourceContext
+
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
+        except Exception:
+            self.log.exception("Could not register web resource filter")
+        try:
+            core.WebResourceRequested += self._on_request
+            core.WebMessageReceived += self._on_message
+            core.NewWindowRequested += self._on_new_window
+            try:
+                from Microsoft.Web.WebView2.Core import CoreWebView2PermissionState
+
+                self._permission_denied = CoreWebView2PermissionState.Deny
+                core.PermissionRequested += self._on_permission_requested
+            except Exception:
+                self.log.debug("Could not hook WebView2 permissions", exc_info=True)
+            core.AddScriptToExecuteOnDocumentCreatedAsync(build_agent_js())
+            # WebView2's document-created script injection is unreliable for
+            # child iframes (cross-origin / script-created frames), so attach
+            # the agent to each CoreWebView2Frame explicitly as well.  Player
+            # embeds (e.g. kwik.cx) live in such frames.
+            core.FrameCreated += self._on_frame_created
+            core.NavigationStarting += self._on_navigation_starting
+            core.Settings.AreDefaultContextMenusEnabled = False
+            core.Settings.IsStatusBarEnabled = False
+            core.Settings.AreDevToolsEnabled = bool(os.getenv("ANIME_TRACKER_TRACKING_DEVTOOLS") == "1")
+            core.Settings.IsZoomControlEnabled = True
+            core.Settings.AreBrowserAcceleratorKeysEnabled = False
+        except Exception:
+            self.log.exception("Could not configure managed WebView2")
+        self.log.info("Managed WebView2 attached (session=%s)", self.session_id)
+
+    def _detach_pywebview(self) -> None:
+        """Remove pywebview's WebView2 event handlers (runs on the UI thread)."""
+
+        wv = self._wv
+        b = self._browser
+        if wv is None or b is None:
+            return
+        try:
+            wv.WebMessageReceived -= b.on_script_notify
+        except Exception:
+            pass
+        try:
+            core = self._core or wv.CoreWebView2
+            if core is not None:
+                core.NewWindowRequested -= b.on_new_window_request
+        except Exception:
+            pass
+        self._detached_pywebview = True
+
+    def _on_frame_created(self, _sender, args) -> None:
+        try:
+            frame = args.Frame
+        except Exception:
+            return
+        if frame is None:
+            return
+        try:
+            self._frames.append(frame)
+            frame.WebMessageReceived += self._on_message
+            try:
+                frame.PermissionRequested += self._on_permission_requested
+            except Exception:
+                pass
+            frame.DOMContentLoaded += lambda s, a: self._inject_frame_agent(s)
+            frame.NavigationCompleted += lambda s, a: self._inject_frame_agent(s)
+            frame.FrameCreated += self._on_frame_created
+            if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+                self.log.info("Child frame created: %s", getattr(frame, "FrameId", "?"))
+        except Exception:
+            self.log.debug("Could not hook child frame", exc_info=True)
+
+    def _inject_frame_agent(self, frame) -> None:
+        try:
+            frame.ExecuteScriptAsync(build_agent_js())
+        except Exception:
+            self.log.debug("Could not inject agent into child frame", exc_info=True)
+
+    def _on_permission_requested(self, _sender, args) -> None:
+        try:
+            if self._permission_denied is not None:
+                args.State = self._permission_denied
+        except Exception:
+            pass
+
+    def _on_navigation_starting(self, _sender, args) -> None:
+        try:
+            uri = str(args.Uri)
+        except Exception:
+            return
+        host = (urlparse(uri).hostname or "").lower()
+        if uri.startswith(("http://", "https://")) and not _allowed_host(host):
+            # Keep the managed window on content/player hosts; block top-level
+            # redirects (and ad iframes) to unrelated hosts.
+            if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+                self.log.info("Blocked navigation: %s", uri[:180])
+            args.Cancel = True
+            return
+        # A new document is loading; old DOM facts/videos are stale.
+        with self._lock:
+            self._snapshots.clear()
+
+    def _on_new_window(self, _sender, args) -> None:
+        try:
+            args.Handled = True
+            uri = str(args.Uri)
+        except Exception:
+            return
+        host = (urlparse(uri).hostname or "").lower()
+        if uri.startswith(("http://", "https://")) and _navigable_site_host(host):
+            try:
+                core = self._core or (self._wv.CoreWebView2 if self._wv is not None else None)
+                if core is not None:
+                    core.Navigate(uri)
+                else:
+                    self._navigate(uri)
+            except Exception:
+                self._navigate(uri)
+        else:
+            self.log.info("Blocked popup: %s", uri[:160])
+
+    def _on_request(self, sender, args) -> None:
+        try:
+            uri = str(args.Request.Uri)
+        except Exception:
+            return
+        if not uri.startswith(("http://", "https://")):
+            return
+        try:
+            host = (urlparse(uri).hostname or "").lower()
+        except Exception:
+            return
+        if not host or _allowed_host(host) or _asset_host(host):
+            return
+        try:
+            context = str(args.ResourceContext)
+        except Exception:
+            context = ""
+        with self._lock:
+            filters = self._filters
+        known_ad = bool(filters is not None and filters.is_blocked(uri))
+        # Unknown third-party requests are blocked outright (ads rotate to
+        # fresh domains faster than filter lists refresh).  Media, images and
+        # fonts must pass because video CDNs and manga image CDNs live on
+        # unrelated hosts; known ad/tracker domains are still blocked for
+        # every resource type.
+        passive = any(token in context for token in ("Media", "Image", "Font"))
+        if passive and not known_ad:
+            return
+        if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+            reason = "ad filter" if known_ad else ("third-party " + (context or "request"))
+            self.log.info("Blocked (%s): %s", reason, uri[:160])
+        with self._lock:
+            self._blocked += 1
+        try:
+            args.Response = self._core.Environment.CreateWebResourceResponse(
+                None, 403, "Blocked", "Content-Type: text/plain"
+            )
+        except Exception:
+            self.log.debug("Could not block %s", uri[:120], exc_info=True)
+
+    def _on_message(self, _sender, args) -> None:
+        try:
+            raw = args.WebMessageAsJson
+        except Exception:
+            return
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8", "replace")
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+        except Exception:
+            return
+        if not isinstance(data, dict) or not data.get("at"):
+            return
+        kind = data.get("type")
+        if kind == "log":
+            self.log.info("Agent: %s", str(data.get("msg") or "")[:400])
+            return
+        if kind == "debug":
+            if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+                self.log.info("Agent debug: %s", str(data.get("msg") or "")[:300])
+            return
+        if kind == "action":
+            action = str(data.get("action") or "")
+            if action:
+                with self._lock:
+                    self._actions.append({"action": action, "value": data.get("value")})
+            return
+        if kind == "snapshot":
+            if os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+                vids = data.get("videos") if isinstance(data.get("videos"), list) else []
+                vid_text = ",".join(
+                    f"{float(v.get('currentTime') or 0):.1f}/{float(v.get('duration') or 0):.1f}"
+                    f"{'p' if v.get('paused') else 'r'}{'e' if v.get('ended') else ''}"
+                    for v in vids
+                    if isinstance(v, dict)
+                )
+                self.log.info(
+                    "snapshot frame=%s top=%s href=%s videos=%d[%s] facts=%s",
+                    str(data.get("frameId") or "")[:12],
+                    bool(data.get("top")),
+                    str(data.get("href") or "")[:120],
+                    len(vids),
+                    vid_text,
+                    ",".join(sorted((data.get("facts") or {}).keys())) if isinstance(data.get("facts"), dict) else "",
+                )
+            frame_id = str(data.get("frameId") or "top")
+            with self._lock:
+                previous = self._snapshots.get(frame_id) or {}
+                if "facts" in data:
+                    facts = data.get("facts") if isinstance(data.get("facts"), dict) else {}
+                else:
+                    facts = previous.get("facts") if isinstance(previous.get("facts"), dict) else {}
+                snapshot = {
+                    "frameId": frame_id,
+                    "top": bool(data.get("top")),
+                    "href": str(data.get("href") or ""),
+                    "title": str(data.get("title") or ""),
+                    "visibility": str(data.get("visibility") or "visible"),
+                    "videos": data.get("videos") if isinstance(data.get("videos"), list) else [],
+                    "facts": facts,
+                    "ts": data.get("ts"),
+                    "received": time.time(),
+                }
+                self._snapshots[frame_id] = snapshot
+                if snapshot["top"] and snapshot["href"] != self._top_href:
+                    self._top_href = snapshot["href"]
+                    # New top document: forget stale subframe snapshots.
+                    for other in list(self._snapshots):
+                        if other != frame_id:
+                            self._snapshots.pop(other, None)
+            return
+
+    def _current_snapshots(self) -> tuple[list[dict], int]:
+        now = time.time()
+        with self._lock:
+            snaps = list(self._snapshots.values())
+            blocked = self._blocked
+        live = []
+        for snap in snaps:
+            if now - float(snap.get("received") or 0) > 4.5:
+                continue
+            live.append(
+                {
+                    "frameId": snap.get("frameId"),
+                    "top": snap.get("top"),
+                    "href": snap.get("href"),
+                    "title": snap.get("title"),
+                    "visibility": snap.get("visibility"),
+                    "videos": snap.get("videos"),
+                    "facts": snap.get("facts") or {},
+                    "ts": snap.get("ts"),
+                    "blockedCount": blocked,
+                }
+            )
+        return live, blocked
+
+    def _next_action(self) -> dict | None:
+        with self._lock:
+            if self._actions:
+                return self._actions.pop(0)
+        return None
+
+    # ------------------------------------------------------------- controls
+    def _invoke(self, fn) -> None:
+        from System import Action
+
+        if self._wv is None:
+            raise RuntimeError("WebView2 is not ready")
+        self._wv.Invoke(Action(fn))
+
+    def _navigate(self, url: str) -> None:
+        def go() -> None:
+            try:
+                if self._core is not None:
+                    self._core.Navigate(url)
+            except Exception:
+                self.log.exception("Navigate failed for %s", url[:160])
+
+        try:
+            self._invoke(go)
+        except Exception:
+            self.log.exception("Could not schedule navigation")
+
+    def _evaluate(self, script: str) -> None:
+        try:
+            if self._window is not None:
+                self._window.evaluate_js(script)
+        except Exception:
+            pass
+
+    def _push_overlay(self, overlay) -> None:
+        if overlay is None:
+            key = None
+        else:
+            try:
+                key = json.dumps(overlay, sort_keys=True)
+            except Exception:
+                key = None
+        with self._lock:
+            changed = key != self._last_overlay_key or self._top_href != getattr(self, "_overlay_href", None)
+            if not changed:
+                return
+            self._last_overlay_key = key
+            self._overlay_href = self._top_href
+        payload_js = "null" if overlay is None else json.dumps(overlay)
+        self._evaluate(
+            "try { if (window.__atSetOverlay) window.__atSetOverlay(" + payload_js + "); } catch (e) {}"
+        )
+
+    # ------------------------------------------------------------- worker
+    def _post(self, payload: dict) -> dict | None:
+        import httpx
+
+        if self._client is None:
+            self._client = httpx.Client(timeout=6.0)
+        try:
+            response = self._client.post(
+                self.api_base + "/api/tracking/browser/observe",
+                json={"session_id": self.session_id, **payload},
+            )
+            if response.status_code != 200:
+                self.log.warning("Observe failed: HTTP %s %s", response.status_code, response.text[:200])
+                return None
+            return response.json()
+        except Exception as exc:
+            self.log.debug("Observe request failed: %s", exc)
+            return None
+
+    def worker(self, window) -> None:
+        """pywebview worker thread: control loop for the managed window."""
+
+        import webview.platforms.winforms as wf
+
+        self._window = window
+        self._start_filter_refresh()
+        try:
+            # Wait for pywebview's BrowserView / EdgeChrome to exist.
+            browser = None
+            deadline = time.time() + 15.0
+            while time.time() < deadline and not self._stop.is_set():
+                try:
+                    view = wf.BrowserView.instances.get(window.uid)
+                    if view is not None and getattr(view, "browser", None) is not None:
+                        browser = view.browser
+                        break
+                except Exception:
+                    pass
+                time.sleep(0.2)
+            if browser is None:
+                raise RuntimeError("WebView2 window did not initialize.")
+            self._browser = browser
+            self._wv = browser.webview
+
+            # Attach once WebView2 finishes initializing.
+            attach_deadline = time.time() + 20.0
+            while time.time() < attach_deadline and not self._attached and not self._stop.is_set():
+                try:
+                    self._invoke(self._attach)
+                except Exception as exc:
+                    self.log.debug("Attach invoke failed: %s", exc)
+                if self._attached:
+                    break
+                time.sleep(0.25)
+            if not self._attached:
+                raise RuntimeError("Microsoft Edge WebView2 did not become ready.")
+
+            # pywebview's WebView2-ready callback may run just after our first
+            # attach and re-subscribe its own handlers; detach once more.
+            time.sleep(1.0)
+            if not self._stop.is_set():
+                try:
+                    self._invoke(self._detach_pywebview)
+                except Exception:
+                    pass
+
+            failures = 0
+            last_observe = 0.0
+            last_blocked = -1
+            while not self._stop.is_set():
+                if _window_closed(window):
+                    break
+                now = time.time()
+                with self._lock:
+                    has_actions = bool(self._actions)
+                    blocked = self._blocked
+                due = has_actions or (now - last_observe >= 0.75) or (blocked != last_blocked)
+                if due:
+                    action_payload = self._next_action()
+                    snapshots, blocked_now = self._current_snapshots()
+                    last_observe = time.time()
+                    last_blocked = blocked_now
+                    payload = {"session_id": self.session_id, "snapshots": snapshots, "blockedCount": blocked_now}
+                    if action_payload:
+                        payload["action"] = action_payload
+                    result = self._post(payload)
+                    if result is None:
+                        failures += 1
+                        if failures >= 12:
+                            self._fatal = "Lost connection to Anime Tracker."
+                            break
+                    else:
+                        failures = 0
+                        if result.get("stop"):
+                            break
+                        nav = result.get("navigate")
+                        if isinstance(nav, dict):
+                            try:
+                                seq = int(nav.get("seq") or 0)
+                            except Exception:
+                                seq = 0
+                            url = str(nav.get("url") or "")
+                            if seq > self._last_nav_seq and url:
+                                self._last_nav_seq = seq
+                                self._navigate(url)
+                        self._push_overlay(result.get("overlay"))
+                time.sleep(0.12)
+        except Exception as exc:
+            self._fatal = str(exc)
+            self.log.exception("Managed browser failed")
+        finally:
+            if self._fatal:
+                # Tell the backend why the window closed (best effort).
+                try:
+                    self._post({"fatal": self._fatal, "snapshots": []})
+                except Exception:
+                    pass
+            if self._client is not None:
+                try:
+                    self._client.close()
+                except Exception:
+                    pass
+            try:
+                if not _window_closed(window):
+                    window.destroy()
+            except Exception:
+                pass
+
+
+def _window_closed(window) -> bool:
+    try:
+        events = getattr(window, "events", None)
+        closed = getattr(events, "closed", None) if events is not None else None
+        if closed is not None and hasattr(closed, "is_set"):
+            return bool(closed.is_set())
+    except Exception:
+        pass
+    return False
+
+
+def _setup_logging(data_dir: Path) -> logging.Logger:
+    log = logging.getLogger("anime_tracker.tracking_browser")
+    log.setLevel(logging.INFO)
+    if not log.handlers:
+        try:
+            logs_dir = Path(data_dir) / "logs"
+            logs_dir.mkdir(parents=True, exist_ok=True)
+            handler = logging.FileHandler(logs_dir / "tracking-browser.log", encoding="utf-8")
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+            log.addHandler(handler)
+        except Exception:
+            pass
+        if sys.stderr is not None and os.getenv("ANIME_TRACKER_TRACKING_DEBUG") == "1":
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+            log.addHandler(handler)
+    return log
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="tracking-browser")
+    parser.add_argument("--api", required=True)
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--data-dir", default="")
+    args = parser.parse_args(argv)
+
+    data_dir = Path(args.data_dir) if args.data_dir else config.data_dir()
+    log = _setup_logging(data_dir)
+
+    if sys.platform != "win32":
+        log.error("Managed tracking browser is only supported on Windows.")
+        return 2
+
+    try:
+        webview, _wf, _edge = _configure_pywebview()
+    except Exception as exc:
+        log.exception("Could not load pywebview/WebView2")
+        _report_fatal(args.api, args.session, f"Managed browser could not start: {exc}", log)
+        return 1
+
+    browser = ManagedBrowser(
+        api_base=args.api,
+        session_id=args.session,
+        data_dir=data_dir,
+        logger_=log,
+    )
+    try:
+        window = webview.create_window(
+            WINDOW_TITLE,
+            html=(
+                "<!doctype html><html><head><meta charset='utf-8'><title>Anime Tracker</title></head>"
+                "<body style='margin:0;display:flex;align-items:center;justify-content:center;height:100vh;"
+                "background:#f4efe4;color:#172018;font-family:system-ui,Segoe UI,sans-serif;'>"
+                "<div style='text-align:center'><div style='font-size:12px;font-weight:800;letter-spacing:.14em;"
+                "text-transform:uppercase;color:#6d28d9;margin-bottom:8px'>Anime Tracker</div>"
+                "<div style='font-size:18px;font-weight:800'>Opening managed browser...</div></div>"
+                "</body></html>"
+            ),
+            width=1180,
+            height=820,
+            min_size=(860, 560),
+            background_color="#f4efe4",
+            text_select=True,
+            confirm_close=False,
+        )
+        webview.start(
+            browser.worker,
+            window,
+            gui="edgechromium",
+            private_mode=False,
+            storage_path=str(browser.profile_dir),
+            debug=False,
+        )
+    except Exception as exc:
+        log.exception("Managed browser crashed")
+        _report_fatal(args.api, args.session, f"Managed browser failed: {exc}", log)
+        return 1
+    return 0
+
+
+def _report_fatal(api_base: str, session_id: str, message: str, log: logging.Logger) -> None:
+    try:
+        import httpx
+
+        httpx.post(
+            api_base.rstrip("/") + "/api/tracking/browser/observe",
+            json={"session_id": session_id, "fatal": message, "snapshots": []},
+            timeout=5.0,
+        )
+    except Exception:
+        log.debug("Could not report fatal error to backend", exc_info=True)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

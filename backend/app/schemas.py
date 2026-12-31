@@ -143,3 +143,32 @@ class UpdateDismissRequest(BaseModel):
 
 class UpdateInstallRequest(BaseModel):
     version: str | None = Field(default=None, max_length=64)
+
+
+class TrackingFeatureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["enable", "disable", "decline", "uninstall"]
+
+
+class TrackingOpenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: int = Field(gt=0)
+
+
+class TrackingLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entry_id: int = Field(gt=0)
+    source: str | None = Field(default=None, max_length=32)
+    series_url: str = Field(min_length=1, max_length=1000)
+    series_title: str | None = Field(default=None, max_length=250)
+
+
+class TrackingObserveRequest(BaseModel):
+    """Loose payload posted by the managed browser subprocess."""
+
+    model_config = ConfigDict(extra="allow")
+
+    session_id: str = Field(min_length=1, max_length=80)

@@ -23,6 +23,7 @@ from . import (
     ollama_client,
     ollama_service,
     recommendations,
+    tracking,
     updates,
 )
 from .db import db_path, db_session, init_db, read_session, utc_now_iso
@@ -36,6 +37,10 @@ from .schemas import (
     RecommendationRequest,
     SettingsUpdate,
     SwitchModelRequest,
+    TrackingFeatureRequest,
+    TrackingLinkRequest,
+    TrackingObserveRequest,
+    TrackingOpenRequest,
     UnloadRequest,
     UpdateDismissRequest,
     UpdateInstallRequest,
@@ -470,6 +475,66 @@ async def generate_recommendations(payload: RecommendationRequest) -> StreamingR
         requested_model=payload.model,
     )
     return StreamingResponse(generator, media_type="application/x-ndjson", headers=STREAM_HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# Optional managed-browser watch/read tracking
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/tracking/status")
+async def tracking_status() -> dict[str, Any]:
+    return tracking.status_payload()
+
+
+@app.post("/api/tracking/feature")
+async def tracking_feature(payload: TrackingFeatureRequest) -> dict[str, Any]:
+    return tracking.set_feature(payload.action)
+
+
+@app.post("/api/tracking/open")
+async def tracking_open(payload: TrackingOpenRequest, request: Request) -> dict[str, Any]:
+    base = f"{request.url.scheme}://{request.url.netloc}"
+    return tracking.open_entry(payload.entry_id, api_base=base)
+
+
+@app.post("/api/tracking/close")
+async def tracking_close() -> dict[str, Any]:
+    tracking.close_active(clear_error=True)
+    return tracking.status_payload()
+
+
+@app.post("/api/tracking/link")
+async def tracking_link(payload: TrackingLinkRequest) -> dict[str, Any]:
+    source = (payload.source or "").strip().lower()
+    if not source:
+        entry = entries.get_entry(payload.entry_id)
+        source = tracking._source_for_media(entry["media_type"])
+    link = tracking.upsert_link(
+        payload.entry_id, source, payload.series_url, payload.series_title
+    )
+    return {"link": link, **tracking.status_payload()}
+
+
+@app.delete("/api/tracking/link/{entry_id}")
+async def tracking_unlink(entry_id: int) -> dict[str, Any]:
+    tracking.unlink_entry(entry_id)
+    return tracking.status_payload()
+
+
+@app.post("/api/tracking/events/{event_id}/undo")
+async def tracking_undo(event_id: int) -> dict[str, Any]:
+    return tracking.undo_event(event_id)
+
+
+@app.post("/api/tracking/browser/observe")
+async def tracking_observe(payload: TrackingObserveRequest) -> dict[str, Any]:
+    return tracking.browser_observe(payload.session_id, payload.model_dump())
+
+
+@app.get("/api/tracking/browser/poll/{session_id}")
+async def tracking_poll(session_id: str) -> dict[str, Any]:
+    return tracking.browser_poll(session_id)
 
 
 # ---------------------------------------------------------------------------

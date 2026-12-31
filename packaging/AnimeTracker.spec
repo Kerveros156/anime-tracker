@@ -102,6 +102,7 @@ hiddenimports = [
     # FastAPI / pydantic helpers that are imported lazily
     "app",
     "launcher",
+    "tracking_browser",
     *collect_submodules("app"),
 ]
 

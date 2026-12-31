@@ -123,6 +123,34 @@ CREATE TABLE IF NOT EXISTS anilist_cache (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_messages_created ON chat_messages (created_at);
+
+-- Optional managed-browser tracking. Links map one list entry to one site series.
+CREATE TABLE IF NOT EXISTS tracking_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL UNIQUE REFERENCES media_entries(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    series_key TEXT NOT NULL,
+    series_url TEXT NOT NULL,
+    series_title TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS tracking_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL,
+    source TEXT,
+    action TEXT NOT NULL,
+    unit_number INTEGER,
+    unit_label TEXT,
+    previous_progress INTEGER,
+    new_progress INTEGER,
+    detail TEXT,
+    created_at TEXT NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracking_events_entry ON tracking_events (entry_id, id);
 """
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -131,6 +159,8 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "keep_alive": config.DEFAULT_KEEP_ALIVE,
     "romance_category": "0",
     "separate_media_rankings": "0",
+    "tracking_choice": "unset",
+    "tracking_installed": "0",
 }
 
 

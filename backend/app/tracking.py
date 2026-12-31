@@ -1,0 +1,1862 @@
+"""Optional managed-browser watch/read tracking.
+
+A small WebView2 (pywebview) window is launched as a subprocess.  The page
+engine reports lightweight page facts (URL, series links, unit lists, video
+state) back to this module, which decides when to confirm a site match, where
+to navigate, and when to advance an entry's progress.
+
+The module is intentionally self-contained: disabling or removing the feature
+from Settings closes the managed window and deletes its profile, filter cache,
+saved links and tracking history.  Progress already written to entries stays.
+"""
+
+from __future__ import annotations
+
+import difflib
+import importlib.util
+import json
+import logging
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, quote, urlparse
+
+from . import adblock, config, entries
+from .db import db_session, read_session, utc_now_iso
+from .errors import AppError, NotFoundError, ValidationError
+from .settings import get_setting, set_setting
+
+logger = logging.getLogger("anime_tracker.tracking")
+
+ANIME_SOURCE = "animepahe"
+MANGA_SOURCE = "weebcentral"
+
+SOURCES: dict[str, dict[str, Any]] = {
+    ANIME_SOURCE: {
+        "id": ANIME_SOURCE,
+        "label": "AnimePahe",
+        "short_label": "AnimePahe",
+        "media_type": "ANIME",
+        "base_url": "https://animepahe.pw",
+        "unit_one": "episode",
+        "unit_many": "episodes",
+        "unit_word": "Episode",
+    },
+    MANGA_SOURCE: {
+        "id": MANGA_SOURCE,
+        "label": "Weeb Central",
+        "short_label": "WeebCentral",
+        "media_type": "MANGA",
+        "base_url": "https://weebcentral.com",
+        "unit_one": "chapter",
+        "unit_many": "chapters",
+        "unit_word": "Chapter",
+    },
+}
+
+PROGRESS_THRESHOLD = 0.9
+MANGA_LOOSE_DWELL_SECONDS = 1.6
+CONFIRM_SCORE = 0.86
+CONFIRM_GAP = 0.08
+MAX_CHOICES = 5
+
+_LOCK = threading.RLock()
+_SESSION: dict[str, Any] | None = None
+_PROCESS: subprocess.Popen | None = None
+_LAST_BROWSER_ERROR: str | None = None
+
+_WEEBCENTRAL_SERIES_RE = re.compile(
+    r"^https?://(?:www\.)?weebcentral\.com/series/([A-Za-z0-9]+)(?:/|$)", re.I
+)
+_WEEBCENTRAL_CHAPTER_RE = re.compile(
+    r"^https?://(?:www\.)?weebcentral\.com/chapters/([A-Za-z0-9]+)(?:/|$)", re.I
+)
+_ANIMEPAHE_SERIES_RE = re.compile(
+    r"^https?://(?:www\.)?animepahe\.[a-z]+/anime/([0-9a-fA-F-]+)(?:/|$)", re.I
+)
+_ANIMEPAHE_PLAY_RE = re.compile(
+    r"^https?://(?:www\.)?animepahe\.[a-z]+/play/([0-9a-fA-F-]+)/([A-Za-z0-9]+)(?:/|$)",
+    re.I,
+)
+_UNIT_NUMBER_RE = re.compile(r"(?:chapter|ch\.?|episode|ep\.?|#)\s*([0-9]{1,5}(?:\.[0-9]+)?)", re.I)
+_YEAR_RE = re.compile(r"year\s*:?\s*((?:19|20)\d{2})", re.I)
+
+
+# ---------------------------------------------------------------------------
+# Paths, feature state and storage
+# ---------------------------------------------------------------------------
+
+
+def tracking_root() -> Path:
+    return config.data_dir() / "tracking"
+
+
+def profile_dir() -> Path:
+    return tracking_root() / "profile"
+
+
+def adblock_dir() -> Path:
+    return tracking_root() / "adblock"
+
+
+def _remove_tree(path: Path) -> None:
+    """Delete a directory tree, waiting briefly for browser files to unlock."""
+
+    for _ in range(16):
+        if not path.exists():
+            return
+        try:
+            shutil.rmtree(path)
+        except OSError:
+            time.sleep(0.25)
+            continue
+        if not path.exists():
+            return
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+        if path.exists():
+            logger.warning("Could not remove %s completely", path)
+
+
+def _dir_size(path: Path) -> int:
+    total = 0
+    try:
+        if not path.exists():
+            return 0
+        for item in path.rglob("*"):
+            if item.is_file():
+                try:
+                    total += item.stat().st_size
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total
+
+
+_STORAGE_CACHE: dict[str, Any] = {"at": 0.0, "bytes": 0, "root": ""}
+
+
+def storage_bytes(*, force: bool = False) -> int:
+    now = time.monotonic()
+    root = str(tracking_root())
+    if (
+        not force
+        and int(_STORAGE_CACHE.get("bytes") or 0) > 0
+        and _STORAGE_CACHE.get("root") == root
+        and now - float(_STORAGE_CACHE.get("at") or 0) < 5.0
+    ):
+        return int(_STORAGE_CACHE.get("bytes") or 0)
+    total = _dir_size(profile_dir()) + _dir_size(adblock_dir())
+    _STORAGE_CACHE["at"] = now
+    _STORAGE_CACHE["bytes"] = total
+    _STORAGE_CACHE["root"] = root
+    return total
+
+
+def browser_available() -> bool:
+    return sys.platform == "win32" and importlib.util.find_spec("webview") is not None
+
+
+def _feature_state(choice: str, installed: bool) -> str:
+    if installed and choice == "enabled":
+        return "enabled"
+    if installed:
+        return "disabled"
+    if choice == "unset":
+        return "unset"
+    return "not_installed"
+
+
+def _read_feature() -> dict[str, Any]:
+    with read_session() as conn:
+        choice = str(get_setting(conn, "tracking_choice", "unset") or "unset")
+        installed = str(get_setting(conn, "tracking_installed", "0") or "0") == "1"
+    state = _feature_state(choice, installed)
+    return {
+        "choice": choice,
+        "installed": installed,
+        "enabled": state == "enabled",
+        "state": state,
+        "browser_available": browser_available(),
+        "storage_bytes": storage_bytes(),
+        "storage_mb": round(storage_bytes() / (1024 * 1024), 2),
+        "browser_label": "Microsoft Edge WebView2",
+        "sources": [
+            {
+                "id": info["id"],
+                "label": info["label"],
+                "media_type": info["media_type"],
+                "base_url": info["base_url"],
+            }
+            for info in SOURCES.values()
+        ],
+    }
+
+
+def _require_enabled() -> None:
+    feature = _read_feature()
+    if not feature["enabled"]:
+        raise AppError(
+            "Auto-tracking is off. Turn on Watch/Read tracking in Settings first.",
+            code="tracking_disabled",
+            status_code=409,
+        )
+
+
+def set_feature(action: str) -> dict[str, Any]:
+    """Handle install / enable / disable / decline / uninstall actions."""
+
+    action = str(action or "").strip().lower()
+    if action not in {"enable", "disable", "decline", "uninstall"}:
+        raise ValidationError("Unknown tracking action.")
+    if action == "enable" and not browser_available():
+        raise AppError(
+            "The managed browser needs Microsoft Edge WebView2 and the optional pywebview "
+            "component. Run Anime Tracker on Windows from the desktop build or install "
+            "pywebview into the backend environment, then try again.",
+            code="tracking_unavailable",
+            status_code=503,
+        )
+
+    if action in {"disable", "decline", "uninstall"}:
+        close_active(clear_error=True)
+
+    with db_session() as conn:
+        choice = str(get_setting(conn, "tracking_choice", "unset") or "unset")
+        installed = str(get_setting(conn, "tracking_installed", "0") or "0") == "1"
+        if action == "enable":
+            set_setting(conn, "tracking_installed", "1")
+            set_setting(conn, "tracking_choice", "enabled")
+        elif action == "disable":
+            if installed:
+                set_setting(conn, "tracking_choice", "disabled")
+            else:
+                set_setting(conn, "tracking_choice", "declined")
+                set_setting(conn, "tracking_installed", "0")
+        elif action == "decline":
+            set_setting(conn, "tracking_choice", "declined")
+            set_setting(conn, "tracking_installed", "0")
+        elif action == "uninstall":
+            conn.execute("DELETE FROM tracking_links")
+            conn.execute("DELETE FROM tracking_events")
+            set_setting(conn, "tracking_choice", "declined")
+            set_setting(conn, "tracking_installed", "0")
+
+    if action == "uninstall":
+        # Remove the browser profile (cookies/cache) and downloaded filter lists.
+        # WebView2 helper processes can keep files locked for a moment after the
+        # window closes, so retry briefly instead of silently leaving data behind.
+        for folder in (profile_dir(), adblock_dir()):
+            _remove_tree(folder)
+        _STORAGE_CACHE["at"] = 0.0
+        _STORAGE_CACHE["bytes"] = 0
+        _STORAGE_CACHE["root"] = ""
+    return status_payload()
+
+
+# ---------------------------------------------------------------------------
+# Links and events
+# ---------------------------------------------------------------------------
+
+
+def _source_info(source: str) -> dict[str, Any]:
+    info = SOURCES.get(source)
+    if info is None:
+        raise ValidationError("Unsupported tracking source.")
+    return info
+
+
+def _source_for_media(media_type: str) -> str:
+    return ANIME_SOURCE if str(media_type).upper() == "ANIME" else MANGA_SOURCE
+
+
+def _row_to_link(row: Any) -> dict[str, Any]:
+    data = dict(row)
+    info = SOURCES.get(data.get("source"), {})
+    data["source_label"] = info.get("label", data.get("source"))
+    data["base_url"] = info.get("base_url")
+    return data
+
+
+def get_link(entry_id: int) -> dict[str, Any] | None:
+    with read_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM tracking_links WHERE entry_id = ?", (int(entry_id),)
+        ).fetchone()
+    return _row_to_link(row) if row else None
+
+
+def list_links() -> list[dict[str, Any]]:
+    with read_session() as conn:
+        rows = conn.execute(
+            "SELECT link.*, entry.title AS entry_title, entry.media_type AS media_type, "
+            "entry.progress AS progress, entry.total_units AS total_units "
+            "FROM tracking_links AS link JOIN media_entries AS entry ON entry.id = link.entry_id "
+            "ORDER BY link.updated_at DESC, link.id DESC"
+        ).fetchall()
+        result = []
+        for row in rows:
+            data = _row_to_link(row)
+            data["entry_title"] = row["entry_title"]
+            data["media_type"] = row["media_type"]
+            data["progress"] = int(row["progress"] or 0)
+            data["total_units"] = row["total_units"]
+            result.append(data)
+    return result
+
+
+def _log_event(
+    *,
+    entry_id: int,
+    source: str | None,
+    action: str,
+    unit_number: int | None = None,
+    unit_label: str | None = None,
+    previous_progress: int | None = None,
+    new_progress: int | None = None,
+    detail: str | None = None,
+) -> int:
+    with db_session() as conn:
+        cursor = conn.execute(
+            "INSERT INTO tracking_events "
+            "(entry_id, source, action, unit_number, unit_label, previous_progress, new_progress, detail, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                int(entry_id),
+                source,
+                action,
+                unit_number,
+                unit_label,
+                previous_progress,
+                new_progress,
+                detail,
+                utc_now_iso(),
+            ),
+        )
+        return int(cursor.lastrowid)
+
+
+def _canonical_series_url(source: str, url: str) -> tuple[str, str] | None:
+    """Return ``(series_key, canonical_series_url)`` for a supported site URL."""
+
+    url = str(url or "").strip()
+    if source == MANGA_SOURCE:
+        match = _WEEBCENTRAL_SERIES_RE.match(url)
+        if match:
+            key = match.group(1)
+            return key, f"https://weebcentral.com/series/{key}"
+    elif source == ANIME_SOURCE:
+        match = _ANIMEPAHE_SERIES_RE.match(url)
+        if match:
+            key = match.group(1)
+            return key, f"https://animepahe.pw/anime/{key}"
+    return None
+
+
+def _allowed_navigation_url(source: str, url: str) -> bool:
+    """Only navigate the managed window to known content pages on the source."""
+
+    url = str(url or "").strip()
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+    if source == MANGA_SOURCE:
+        if host not in ("weebcentral.com", "www.weebcentral.com"):
+            return False
+        return bool(
+            _WEEBCENTRAL_SERIES_RE.match(url)
+            or _WEEBCENTRAL_CHAPTER_RE.match(url)
+            or path.startswith("/search")
+            or path == "/"
+        )
+    if source == ANIME_SOURCE:
+        if not host.startswith("animepahe.") and host != "www.animepahe.pw":
+            # Accept animepahe.pw and common current mirrors.
+            if not re.fullmatch(r"(?:www\.)?animepahe\.[a-z]+", host):
+                return False
+        return bool(
+            _ANIMEPAHE_SERIES_RE.match(url)
+            or _ANIMEPAHE_PLAY_RE.match(url)
+            or path == "/"
+            or path.startswith("/anime/")
+            or path.startswith("/play/")
+        )
+    return False
+
+
+def upsert_link(
+    entry_id: int, source: str, series_url: str, series_title: str | None = None
+) -> dict[str, Any]:
+    info = _source_info(source)
+    entry = entries.get_entry(entry_id)
+    if entry["media_type"] != info["media_type"]:
+        raise ValidationError(
+            f"{info['label']} tracks {info['media_type'].lower()} titles, not {entry['media_type'].lower()}."
+        )
+    parsed = _canonical_series_url(source, series_url)
+    if not parsed:
+        raise ValidationError("That does not look like a supported series page URL.")
+    key, canonical = parsed
+    existing = get_link(entry_id)
+    now = utc_now_iso()
+    with db_session() as conn:
+        conn.execute(
+            "INSERT INTO tracking_links "
+            "(entry_id, source, series_key, series_url, series_title, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(entry_id) DO UPDATE SET source = excluded.source, "
+            "series_key = excluded.series_key, series_url = excluded.series_url, "
+            "series_title = excluded.series_title, updated_at = excluded.updated_at",
+            (
+                int(entry_id),
+                source,
+                key,
+                canonical,
+                (str(series_title or "").strip() or None),
+                now,
+                now,
+            ),
+        )
+    link = get_link(entry_id)
+    if existing is None or existing.get("series_key") != key or existing.get("source") != source:
+        title = link.get("series_title") or canonical
+        _log_event(
+            entry_id=entry_id,
+            source=source,
+            action="link",
+            detail=f"Linked to {info['label']}: {title}",
+        )
+    return link
+
+
+def unlink_entry(entry_id: int) -> dict[str, Any]:
+    entry = entries.get_entry(entry_id)
+    existing = get_link(entry_id)
+    if existing is None:
+        raise NotFoundError("That title is not linked to a site yet.")
+    with db_session() as conn:
+        conn.execute("DELETE FROM tracking_links WHERE entry_id = ?", (int(entry_id),))
+    _log_event(
+        entry_id=entry_id,
+        source=existing.get("source"),
+        action="unlink",
+        detail=f"Unlinked from {_source_info(existing['source'])['label']}",
+    )
+    with _LOCK:
+        if _SESSION is not None and int(_SESSION.get("entry_id") or 0) == int(entry_id):
+            _SESSION["link"] = None
+            _SESSION["phase"] = "searching"
+            _SESSION["phase_text"] = "Site link removed. Searching again…"
+            _queue_navigate(_SESSION, _search_url(_SESSION))
+    return {"unlinked": True, "entry_id": entry["id"]}
+
+
+# ---------------------------------------------------------------------------
+# Entry metadata helpers
+# ---------------------------------------------------------------------------
+
+
+def _normalize_title(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    text = text.replace("&", " and ")
+    text = re.sub(r"^\s*(?:official|read first|read last|premium)\s+", "", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _cached_media(entry: dict[str, Any]) -> dict[str, Any]:
+    anilist_id = entry.get("anilist_id")
+    if not anilist_id:
+        return {}
+    try:
+        with read_session() as conn:
+            row = conn.execute(
+                "SELECT payload FROM anilist_cache WHERE cache_key = ?",
+                (f"media:v2:{int(anilist_id)}",),
+            ).fetchone()
+        if not row:
+            return {}
+        payload = json.loads(row["payload"])
+        media = payload.get("Media") if isinstance(payload, dict) else None
+        return media if isinstance(media, dict) else {}
+    except Exception:
+        return {}
+
+
+def _entry_aliases(entry: dict[str, Any]) -> list[str]:
+    values: list[str] = [str(entry.get("title") or "")]
+    for season in entry.get("seasons") or []:
+        title = str(season.get("title") or "").strip()
+        if title and not re.fullmatch(r"season\s+\d+", title, re.I):
+            values.append(title)
+    media = _cached_media(entry)
+    title_obj = media.get("title") if isinstance(media.get("title"), dict) else {}
+    for key in ("romaji", "english", "native", "userPreferred"):
+        value = title_obj.get(key)
+        if value:
+            values.append(str(value))
+    synonyms = media.get("synonyms")
+    if isinstance(synonyms, list):
+        values.extend(str(item) for item in synonyms if item)
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in values:
+        normalized = _normalize_title(value)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return result
+
+
+def _entry_year(entry: dict[str, Any]) -> int | None:
+    media = _cached_media(entry)
+    start = media.get("startDate") if isinstance(media.get("startDate"), dict) else {}
+    year = start.get("year")
+    if isinstance(year, int) and year > 1900:
+        return year
+    for season in entry.get("seasons") or []:
+        season_year = season.get("season_year")
+        if isinstance(season_year, int) and season_year > 1900:
+            return season_year
+    return None
+
+
+def _parse_year_from_context(context: str) -> int | None:
+    match = _YEAR_RE.search(context or "")
+    return int(match.group(1)) if match else None
+
+
+# ---------------------------------------------------------------------------
+# Managed browser session
+# ---------------------------------------------------------------------------
+
+
+def _search_url_for(source: str, title: str) -> str:
+    if source == MANGA_SOURCE:
+        return f"https://weebcentral.com/search?text={quote(title)}"
+    return f"https://animepahe.pw/?at_query={quote(title)}"
+
+
+def _search_url(session: dict[str, Any]) -> str:
+    return _search_url_for(session["source"], session["entry_title"])
+
+
+def _series_navigate_url(session: dict[str, Any], link: dict[str, Any]) -> str:
+    """Series page URL to open in the managed browser.
+
+    AnimePahe's SPA loads episodes through a paginated API (30/page).  The
+    hash hint is ignored by the site but tells our page agent which page of
+    releases to request for the entry's current target episode.
+    """
+
+    url = str(link["series_url"])
+    if session.get("source") == ANIME_SOURCE:
+        target = max(1, int(session.get("target_unit") or 1))
+        return f"{url}#at-target={target}"
+    return url
+
+
+def _queue_navigate(session: dict[str, Any], url: str | None) -> None:
+    if not url:
+        return
+    if not _allowed_navigation_url(session["source"], url):
+        logger.warning("Refused to navigate managed browser to %s", url)
+        return
+    session["nav_seq"] = int(session.get("nav_seq") or 0) + 1
+    session["pending_navigate"] = {"seq": session["nav_seq"], "url": url}
+
+
+def _set_overlay(session: dict[str, Any], overlay: dict[str, Any] | None) -> None:
+    if overlay is None:
+        session["overlay"] = None
+        session.pop("overlay_set_at", None)
+        return
+    overlay = dict(overlay)
+    overlay.setdefault("id", f"at-{uuid.uuid4().hex[:8]}")
+    current = session.get("overlay")
+    if current and current.get("id") == overlay.get("id"):
+        return
+    session["overlay"] = overlay
+    session["overlay_set_at"] = time.monotonic()
+
+
+def _prune_overlay(session: dict[str, Any]) -> None:
+    overlay = session.get("overlay")
+    if not overlay:
+        return
+    auto_hide = overlay.get("autoHideMs")
+    if auto_hide:
+        set_at = float(session.get("overlay_set_at") or 0.0)
+        if set_at and time.monotonic() - set_at >= float(auto_hide) / 1000.0:
+            session["overlay"] = None
+            session.pop("overlay_set_at", None)
+
+
+def _show_toast(session: dict[str, Any], title: str, body: str = "", auto_hide_ms: int = 4200) -> None:
+    _set_overlay(
+        session,
+        {
+            "id": f"toast:{uuid.uuid4().hex[:8]}",
+            "tone": "success",
+            "title": title,
+            "body": body,
+            "actions": [],
+            "autoHideMs": auto_hide_ms,
+        },
+    )
+
+
+def _session_summary(session: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not session:
+        return None
+    _prune_overlay(session)
+    info = _source_info(session["source"])
+    current = session.get("current_unit")
+    overlay = session.get("overlay")
+    return {
+        "id": session["id"],
+        "entry_id": session["entry_id"],
+        "entry_title": session["entry_title"],
+        "media_type": session["media_type"],
+        "source": session["source"],
+        "source_label": info["label"],
+        "phase": session.get("phase"),
+        "phase_text": session.get("phase_text"),
+        "target_unit": session.get("target_unit"),
+        "current_unit": current.get("number") if current else None,
+        "current_label": current.get("label") if current else None,
+        "progress": session.get("progress"),
+        "total_units": session.get("total_units"),
+        "linked": session.get("link") is not None,
+        "link": session.get("link"),
+        "page_url": (session.get("page") or {}).get("url"),
+        "page_title": (session.get("page") or {}).get("title"),
+        "blocked_count": int(session.get("blocked_count") or 0),
+        "adblock_active": True,
+        "overlay": overlay,
+        "started_at": session.get("started_at"),
+        "last_seen_at": session.get("last_seen_at"),
+    }
+
+
+def _recent_events(limit: int = 20) -> list[dict[str, Any]]:
+    with read_session() as conn:
+        rows = conn.execute(
+            "SELECT event.*, entry.title AS entry_title, entry.media_type AS media_type, "
+            "entry.progress AS entry_progress, entry.user_completed AS entry_completed "
+            "FROM tracking_events AS event "
+            "LEFT JOIN media_entries AS entry ON entry.id = event.entry_id "
+            "ORDER BY event.id DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    events: list[dict[str, Any]] = []
+    latest_progress_by_entry: dict[int, int] = {}
+    for row in rows:
+        data = dict(row)
+        entry_id = int(data["entry_id"])
+        entry = {
+            "entry_id": entry_id,
+            "entry_title": data.pop("entry_title", None),
+            "media_type": data.pop("media_type", None),
+            "entry_progress": data.pop("entry_progress", None),
+            "entry_completed": bool(data.pop("entry_completed", 0)),
+        }
+        data["undone"] = bool(data.get("undone"))
+        undoable = False
+        if data.get("action") == "progress" and not data["undone"]:
+            if latest_progress_by_entry.get(entry_id) is None:
+                latest_progress_by_entry[entry_id] = int(data["id"])
+                undoable = (
+                    entry["entry_progress"] is not None
+                    and int(entry["entry_progress"]) == int(data.get("new_progress") or 0)
+                )
+        data["undoable"] = undoable
+        data["entry"] = entry
+        data["source_label"] = SOURCES.get(data.get("source") or "", {}).get("label")
+        events.append(data)
+    return events
+
+
+def _revision() -> int:
+    with read_session() as conn:
+        event_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_events").fetchone()["m"]
+        link_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_links").fetchone()["m"]
+    return int(event_max) * 1000 + int(link_max)
+
+
+def status_payload() -> dict[str, Any]:
+    global _SESSION, _PROCESS
+    feature = _read_feature()
+    process_alive = _PROCESS is not None and _PROCESS.poll() is None
+    with _LOCK:
+        if _SESSION is not None and not process_alive:
+            # The user closed the managed window (or it exited unexpectedly).
+            _SESSION = None
+            _PROCESS = None
+        summary = _session_summary(_SESSION)
+        browser_error = _LAST_BROWSER_ERROR
+    return {
+        **feature,
+        "active_session": summary,
+        "links": list_links(),
+        "events": _recent_events(),
+        "revision": _revision(),
+        "browser_error": browser_error,
+        "adblock": {
+            "enabled": True,
+            "description": "EasyList + EasyPrivacy domain filters, downloaded only when the feature is on.",
+        },
+    }
+
+
+def _browser_script_path() -> Path:
+    return Path(__file__).resolve().parents[1] / "tracking_browser.py"
+
+
+def _spawn_browser(session_id: str, api_base: str) -> subprocess.Popen:
+    script = _browser_script_path()
+    if config.is_frozen():
+        # PyInstaller builds re-enter the frozen executable with a dedicated flag.
+        cmd = [sys.executable, "--tracking-browser"]
+    else:
+        if not script.is_file():
+            raise AppError(
+                "The managed browser component is missing from this build.",
+                code="tracking_unavailable",
+                status_code=503,
+            )
+        cmd = [sys.executable, "-u", str(script)]
+    api_base = str(api_base or "").rstrip("/")
+    if not re.match(r"^http://127\.0\.0\.1:\d+$", api_base):
+        api_base = "http://127.0.0.1:8000"
+    cmd.extend(
+        [
+            "--api",
+            api_base,
+            "--session",
+            session_id,
+            "--data-dir",
+            str(config.data_dir()),
+        ]
+    )
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    creationflags = 0
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    logger.info("Launching managed tracking browser: session=%s api=%s", session_id, api_base)
+    return subprocess.Popen(
+        cmd,
+        cwd=str(script.parent.parent),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=creationflags,
+    )
+
+
+def _terminate_process_tree(process: subprocess.Popen) -> None:
+    """Close the managed browser and its WebView2 child processes."""
+
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                timeout=5,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        process.terminate()
+    except Exception:
+        pass
+
+
+def close_active(*, clear_error: bool = False) -> None:
+    with _LOCK:
+        process = _PROCESS
+        globals()["_SESSION"] = None
+        globals()["_PROCESS"] = None
+        if clear_error:
+            globals()["_LAST_BROWSER_ERROR"] = None
+    if process is not None and process.poll() is None:
+        _terminate_process_tree(process)
+        try:
+            process.wait(timeout=3)
+        except Exception:
+            try:
+                process.kill()
+            except Exception:
+                pass
+
+
+def _entry_year_for_session(entry: dict[str, Any]) -> int | None:
+    return _entry_year(entry)
+
+
+def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
+    """Open (or reuse) the managed browser for an entry's next unit."""
+
+    _require_enabled()
+    if not browser_available():
+        raise AppError(
+            "The managed browser is not available in this environment.",
+            code="tracking_unavailable",
+            status_code=503,
+        )
+    entry = entries.get_entry(entry_id)
+    source = _source_for_media(entry["media_type"])
+    close_active(clear_error=True)
+
+    link = get_link(entry_id)
+    if link is not None and link.get("source") != source:
+        link = None
+    progress = int(entry.get("progress") or 0)
+    total = entry.get("total_units")
+    if isinstance(total, int) and total > 0 and progress >= total:
+        target = total
+    else:
+        target = progress + 1
+    target = max(1, target)
+
+    session_id = uuid.uuid4().hex
+    session: dict[str, Any] = {
+        "id": session_id,
+        "entry_id": int(entry["id"]),
+        "entry_title": entry["title"],
+        "media_type": entry["media_type"],
+        "source": source,
+        "aliases": _entry_aliases(entry),
+        "entry_year": _entry_year_for_session(entry),
+        "progress": progress,
+        "total_units": total,
+        "entry_status": entry.get("status"),
+        "target_unit": target,
+        "link": link,
+        "phase": "starting",
+        "phase_text": "Opening the managed browser…",
+        "started_at": utc_now_iso(),
+        "last_seen_at": utc_now_iso(),
+        "last_seen_monotonic": time.monotonic(),
+        "pending_navigate": None,
+        "nav_seq": 0,
+        "overlay": None,
+        "candidates": [],
+        "search_signature": None,
+        "search_dismissed_signature": None,
+        "page_series": None,
+        "page_unit": None,
+        "page": None,
+        "units": [],
+        "unit_resolved_for": None,
+        "current_unit": None,
+        "blocked_count": 0,
+        "challenge_notified": False,
+        "links_prompted": None,
+        "revision": 0,
+    }
+    initial_url = _series_navigate_url(session, link) if link else _search_url_for(source, entry["title"])
+    _queue_navigate(session, initial_url)
+    with _LOCK:
+        globals()["_SESSION"] = session
+        globals()["_LAST_BROWSER_ERROR"] = None
+        try:
+            process = _spawn_browser(session_id, api_base)
+        except Exception as exc:
+            globals()["_SESSION"] = None
+            raise AppError(
+                f"Could not launch the managed browser: {exc}",
+                code="tracking_launch_failed",
+                status_code=500,
+            ) from exc
+        globals()["_PROCESS"] = process
+    return status_payload()
+
+
+def _announce_progress_in_session(session: dict[str, Any], updated: dict[str, Any]) -> None:
+    session["progress"] = int(updated.get("progress") or 0)
+    session["total_units"] = updated.get("total_units")
+    session["revision"] = int(session.get("revision") or 0) + 1
+
+
+# ---------------------------------------------------------------------------
+# Matching
+# ---------------------------------------------------------------------------
+
+
+def _clean_site_title(value: Any) -> str:
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    text = re.sub(r"^(?:official|read first|read last|premium)\s+", "", text, flags=re.I)
+    return text.strip()
+
+
+def _candidate_units(candidate: dict[str, Any]) -> int | None:
+    for key in ("units", "episodes", "chapters"):
+        value = candidate.get(key)
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+        if isinstance(value, str) and value.strip().isdigit():
+            return int(value.strip())
+    return None
+
+
+def _annotate_candidate(source: str, raw: dict[str, Any]) -> dict[str, Any] | None:
+    url = str(raw.get("url") or "").strip()
+    parsed = _canonical_series_url(source, url)
+    if not parsed:
+        if source == ANIME_SOURCE and re.match(r"^/[0-9a-fA-F-]+$", url):
+            parsed = _canonical_series_url(source, f"https://animepahe.pw/anime/{url.lstrip('/')}")
+        if not parsed:
+            return None
+    key, canonical = parsed
+    title = _clean_site_title(raw.get("title"))
+    if not title:
+        return None
+    context = re.sub(r"\s+", " ", str(raw.get("context") or "")).strip()[:500]
+    return {
+        "url": canonical,
+        "series_url": canonical,
+        "series_key": key,
+        "title": title,
+        "context": context,
+        "year": _parse_year_from_context(context) or raw.get("year"),
+        "units": _candidate_units(raw),
+        "score": None,
+        "match_note": None,
+    }
+
+
+def _score_candidate(session: dict[str, Any], candidate: dict[str, Any]) -> tuple[float, str]:
+    aliases = session.get("aliases") or [_normalize_title(session.get("entry_title"))]
+    cand_norm = _normalize_title(candidate.get("title"))
+    if not cand_norm:
+        return 0.0, "empty title"
+    best = 0.0
+    for alias in aliases:
+        if not alias:
+            continue
+        if alias == cand_norm:
+            best = 1.0
+            break
+        ratio = difflib.SequenceMatcher(None, alias, cand_norm).ratio()
+        if len(alias) >= 4 and (alias in cand_norm or cand_norm in alias):
+            ratio = max(ratio, 0.9)
+        best = max(best, ratio)
+    notes: list[str] = []
+    score = best
+    if score >= 0.99:
+        notes.append("exact title")
+    elif best >= 0.9:
+        notes.append("title contains match")
+    else:
+        notes.append("similar title")
+
+    cand_year = candidate.get("year")
+    entry_year = session.get("entry_year")
+    if isinstance(cand_year, str) and cand_year.isdigit():
+        cand_year = int(cand_year)
+    if isinstance(cand_year, int) and isinstance(entry_year, int):
+        if cand_year == entry_year:
+            score += 0.05
+            notes.append("year matches")
+        elif abs(cand_year - entry_year) > 1:
+            score -= 0.08
+            notes.append(f"year differs ({cand_year} vs {entry_year})")
+
+    cand_units = candidate.get("units")
+    total = session.get("total_units")
+    if isinstance(cand_units, int) and isinstance(total, int) and total > 0:
+        if cand_units == total:
+            score += 0.04
+            notes.append(f"{cand_units} {SOURCES[session['source']]['unit_many']} match")
+        else:
+            score -= 0.02
+    score = round(max(0.0, min(1.0, score)), 3)
+    candidate["score"] = score
+    candidate["match_note"] = " · ".join(notes)
+    return score, candidate["match_note"]
+
+
+def _rank_candidates(session: dict[str, Any], raw_candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    source = session["source"]
+    seen: set[str] = set()
+    ranked: list[dict[str, Any]] = []
+    for raw in raw_candidates or []:
+        candidate = _annotate_candidate(source, raw)
+        if candidate is None or candidate["url"] in seen:
+            continue
+        seen.add(candidate["url"])
+        _score_candidate(session, candidate)
+        ranked.append(candidate)
+    ranked.sort(key=lambda item: (-float(item.get("score") or 0), item["title"]))
+    return ranked
+
+
+def _is_confident(ranked: list[dict[str, Any]]) -> bool:
+    if not ranked:
+        return False
+    top = float(ranked[0].get("score") or 0)
+    if top < CONFIRM_SCORE:
+        return False
+    if len(ranked) == 1:
+        return True
+    second = float(ranked[1].get("score") or 0)
+    return top - second >= CONFIRM_GAP
+
+
+def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) -> dict[str, Any]:
+    source = session["source"]
+    info = _source_info(source)
+    top = ranked[0]
+    meta_bits = []
+    if top.get("year"):
+        meta_bits.append(str(top["year"]))
+    if top.get("units"):
+        meta_bits.append(f"{top['units']} {info['unit_many']}")
+    if top.get("match_note"):
+        meta_bits.append(top["match_note"])
+    meta = " · ".join(meta_bits)
+    if _is_confident(ranked):
+        body = f"Found on {info['label']}: {top['title']}"
+        if meta:
+            body += f" ({meta})"
+        body += f". Link it to “{session['entry_title']}” and open your next {info['unit_one']}?"
+        return {
+            "id": f"confirm:{top['url']}:{session['entry_id']}",
+            "tone": "brand",
+            "title": "Is this the right series?",
+            "body": body,
+            "actions": [
+                {"id": "confirm_candidate", "value": 0, "label": "Yes, that's it", "primary": True},
+                {"id": "browse_site", "label": "Let me choose", "primary": False},
+            ],
+        }
+
+    actions: list[dict[str, Any]] = []
+    for index, candidate in enumerate(ranked[:MAX_CHOICES]):
+        label = candidate["title"]
+        extras = []
+        if candidate.get("year"):
+            extras.append(str(candidate["year"]))
+        if candidate.get("units"):
+            extras.append(f"{candidate['units']} {info['unit_many']}")
+        if extras:
+            label += f" ({' · '.join(extras)})"
+        actions.append(
+            {"id": "choose_candidate", "value": index, "label": label, "primary": index == 0}
+        )
+    actions.append({"id": "browse_site", "label": "None of these — let me browse", "primary": False})
+    return {
+        "id": f"choose:{session['search_signature']}:{session['entry_id']}",
+        "tone": "brand",
+        "title": f"Which one is “{session['entry_title']}”?",
+        "body": f"These matches came from {info['label']}. Pick the right series once — it will be remembered.",
+        "actions": actions,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Progress updates
+# ---------------------------------------------------------------------------
+
+
+def _unit_label(session: dict[str, Any], number: int | float | None, fallback: str | None = None) -> str:
+    info = _source_info(session["source"])
+    if fallback and str(fallback).strip():
+        label = str(fallback).strip()
+        if re.search(r"(chapter|episode|ch\.?|ep\.?|#)\s*\d", label, re.I):
+            return label
+    if number is not None:
+        return f"{info['unit_word']} {number:g}" if isinstance(number, float) and not number.is_integer() else f"{info['unit_word']} {int(number)}"
+    return info["unit_word"]
+
+
+def _apply_progress(
+    session: dict[str, Any],
+    unit_number: int,
+    unit_label: str,
+    *,
+    reason: str,
+) -> dict[str, Any] | None:
+    """Forward-only progress update for the currently tracked entry."""
+
+    if unit_number is None or int(unit_number) <= 0:
+        return None
+    try:
+        entry = entries.get_entry(session["entry_id"])
+    except NotFoundError:
+        session["phase"] = "error"
+        session["phase_text"] = "The linked title was removed from your list."
+        return None
+    old_progress = int(entry.get("progress") or 0)
+    total = entry.get("total_units")
+    value = int(unit_number)
+    target = max(old_progress, value)
+    if isinstance(total, int) and total > 0:
+        target = min(target, total)
+    was_completed = bool(entry.get("user_completed"))
+    now_completed = was_completed or (
+        isinstance(total, int) and total > 0 and target >= total
+    )
+    if target <= old_progress and now_completed == was_completed:
+        session["progress"] = old_progress
+        session["total_units"] = total
+        session["entry_status"] = entry.get("status")
+        return None
+    payload: dict[str, Any] = {"progress": target}
+    if now_completed and not was_completed:
+        payload["user_completed"] = True
+    updated = entries.update_entry(session["entry_id"], payload)
+    info = _source_info(session["source"])
+    detail = (
+        f"Watched {unit_label} ({reason})"
+        if session["media_type"] == "ANIME"
+        else f"Read {unit_label} (loose mode)"
+    )
+    if bool(updated.get("user_completed")) and not was_completed:
+        detail += " — marked completed"
+    event_id = _log_event(
+        entry_id=session["entry_id"],
+        source=session["source"],
+        action="progress",
+        unit_number=value,
+        unit_label=unit_label,
+        previous_progress=old_progress,
+        new_progress=int(updated.get("progress") or target),
+        detail=detail,
+    )
+    _announce_progress_in_session(session, updated)
+    session["unit_event"] = {"id": event_id, "entry_id": session["entry_id"], "detail": detail, "new_progress": target}
+    logger.info(
+        "Tracking progress: entry=%s %s -> %s (%s %s)", session["entry_id"], old_progress,
+        updated.get("progress"), info["unit_one"], unit_label,
+    )
+    return updated
+
+
+def undo_event(event_id: int) -> dict[str, Any]:
+    """Undo the latest automatic progress update for an entry."""
+
+    with db_session() as conn:
+        row = conn.execute(
+            "SELECT * FROM tracking_events WHERE id = ?", (int(event_id),)
+        ).fetchone()
+        if not row:
+            raise NotFoundError("That tracking activity was not found.")
+        if row["undone"]:
+            raise ValidationError("That update was already undone.")
+        if row["action"] != "progress":
+            raise ValidationError("Only automatic progress updates can be undone.")
+        newer = conn.execute(
+            "SELECT id FROM tracking_events WHERE entry_id = ? AND action = 'progress' "
+            "AND undone = 0 AND id > ? ORDER BY id DESC LIMIT 1",
+            (int(row["entry_id"]), int(row["id"])),
+        ).fetchone()
+        if newer:
+            raise ValidationError("Undo the newer automatic update for this title first.")
+    entry = entries.get_entry(int(row["entry_id"]))
+    current = int(entry.get("progress") or 0)
+    new_value = int(row["new_progress"] or 0)
+    if current != new_value:
+        raise ValidationError(
+            "Progress changed after this automatic update, so it can no longer be undone automatically."
+        )
+    previous = max(0, int(row["previous_progress"] or 0))
+    with db_session() as conn:
+        conn.execute(
+            "UPDATE tracking_events SET undone = 1 WHERE id = ?", (int(row["id"]),)
+        )
+    updated = entries.update_entry(
+        int(row["entry_id"]), {"progress": previous, "user_completed": False}
+    )
+    with _LOCK:
+        if _SESSION is not None and int(_SESSION.get("entry_id") or 0) == int(row["entry_id"]):
+            _SESSION["progress"] = int(updated.get("progress") or 0)
+            _SESSION["revision"] = int(_SESSION.get("revision") or 0) + 1
+    return status_payload()
+
+
+# ---------------------------------------------------------------------------
+# Snapshot processing
+# ---------------------------------------------------------------------------
+
+
+def _detect_source(url: str) -> str | None:
+    try:
+        parsed = urlparse(str(url or ""))
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower()
+    if host in ("weebcentral.com", "www.weebcentral.com"):
+        return MANGA_SOURCE
+    if host.startswith("animepahe.") or host == "www.animepahe.pw":
+        return ANIME_SOURCE
+    return None
+
+
+def _snapshot_is_visible(top: dict[str, Any]) -> bool:
+    value = top.get("visibility")
+    return value != "hidden"
+
+
+def _unit_number_from(*values: Any) -> int | None:
+    for value in values:
+        if isinstance(value, (int, float)) and math.isfinite(float(value)):
+            number = int(float(value))
+            if number >= 0:
+                return number
+        text = str(value or "")
+        if text:
+            match = _UNIT_NUMBER_RE.search(text)
+            if match:
+                try:
+                    return int(float(match.group(1)))
+                except ValueError:
+                    continue
+    return None
+
+
+def _normalize_units(source: str, raw_units: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    units: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in raw_units or []:
+        if not isinstance(raw, dict):
+            continue
+        url = str(raw.get("url") or "").strip()
+        if not url or url in seen or not _allowed_navigation_url(source, url):
+            continue
+        if source == MANGA_SOURCE and not _WEEBCENTRAL_CHAPTER_RE.match(url):
+            continue
+        if source == ANIME_SOURCE and not _ANIMEPAHE_PLAY_RE.match(url):
+            continue
+        seen.add(url)
+        number = _unit_number_from(raw.get("number"), raw.get("label"), raw.get("title"))
+        label = str(raw.get("label") or "").strip()
+        if not label:
+            word = _source_info(source)["unit_word"]
+            label = f"{word} {number}" if number is not None else "Next"
+        units.append({"url": url, "number": number, "label": label})
+    # Prefer numeric order; keep source order for unnumbered entries.
+    if units and all(unit["number"] is not None for unit in units):
+        units.sort(key=lambda unit: int(unit["number"]))
+        deduped: list[dict[str, Any]] = []
+        seen_numbers: set[int] = set()
+        for unit in units:
+            number = int(unit["number"])
+            if number in seen_numbers:
+                continue
+            seen_numbers.add(number)
+            deduped.append(unit)
+        units = deduped
+    return units
+
+
+def _pick_target_unit(units: list[dict[str, Any]], target: int) -> dict[str, Any] | None:
+    if not units:
+        return None
+    by_number = {int(unit["number"]): unit for unit in units if unit["number"] is not None}
+    if target in by_number:
+        return by_number[target]
+    if target <= 1:
+        ordered = [unit for unit in units if unit["number"] is not None]
+        if ordered:
+            return min(ordered, key=lambda unit: int(unit["number"]))
+        return units[0]
+    return None
+
+
+def _is_challenge(top: dict[str, Any]) -> bool:
+    facts = top.get("facts") or {}
+    if facts.get("challenge"):
+        return True
+    title = str(top.get("title") or "").lower()
+    text = str(top.get("text") or "").lower()[:1200]
+    if title in ("just a moment...", "just a moment", "attention required! | cloudflare"):
+        return True
+    return "performing security verification" in text or "verify you are human" in text or "checking your browser" in text
+
+
+def _handle_action(session: dict[str, Any], action: str, value: Any) -> None:
+    action = str(action or "")
+    if not action:
+        return
+    if action == "dismiss":
+        _set_overlay(session, None)
+        return
+    if action in {"browse_site", "close_overlay"}:
+        if action == "browse_site":
+            session["search_dismissed_signature"] = session.get("search_signature") or session.get("dismissed_id")
+            if session.get("link") is None:
+                session["phase"] = "searching"
+                session["phase_text"] = "Pick the right series on the site page."
+        _set_overlay(session, None)
+        return
+    if action == "confirm_candidate":
+        candidates = session.get("candidates") or []
+        try:
+            candidate = candidates[int(value or 0)]
+        except (IndexError, ValueError):
+            return
+        _link_from_candidate(session, candidate)
+        return
+    if action == "choose_candidate":
+        candidates = session.get("candidates") or []
+        try:
+            candidate = candidates[int(value or 0)]
+        except (IndexError, ValueError):
+            return
+        _link_from_candidate(session, candidate)
+        return
+    if action == "link_current_series":
+        page_series = session.get("page_series")
+        if page_series:
+            _link_series(session, page_series["url"], page_series.get("title"), navigate_series=True)
+        return
+    if action == "relink_current":
+        page_series = session.get("page_series")
+        if page_series:
+            _link_series(session, page_series["url"], page_series.get("title"), navigate_series=True)
+        return
+    if action == "next_unit":
+        _go_to_next_unit(session, value)
+        return
+
+
+def _link_from_candidate(session: dict[str, Any], candidate: dict[str, Any]) -> None:
+    _link_series(
+        session,
+        candidate["series_url"],
+        candidate.get("title"),
+        navigate_series=True,
+    )
+
+
+def _link_series(
+    session: dict[str, Any],
+    series_url: str,
+    series_title: str | None,
+    *,
+    navigate_series: bool,
+) -> None:
+    try:
+        link = upsert_link(session["entry_id"], session["source"], series_url, series_title)
+    except Exception as exc:
+        _set_overlay(
+            session,
+            {
+                "id": f"link-error:{uuid.uuid4().hex[:8]}",
+                "tone": "warn",
+                "title": "Could not link that series",
+                "body": str(getattr(exc, "message", exc)),
+                "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+            },
+        )
+        return
+    session["link"] = link
+    session["unit_resolved_for"] = None
+    session["units"] = []
+    session["page_series"] = None
+    session["search_signature"] = None
+    session["search_dismissed_signature"] = None
+    session["revision"] = int(session.get("revision") or 0) + 1
+    session["phase"] = "resolving"
+    session["phase_text"] = f"Linked to {link.get('series_title') or link['series_url']}. Finding your next unit…"
+    _show_toast(
+        session,
+        f"Linked to “{link.get('series_title') or session['entry_title']}”",
+        f"Saved for “{session['entry_title']}”. Resuming your next {_source_info(session['source'])['unit_one']}.",
+        2600,
+    )
+    if navigate_series:
+        _queue_navigate(session, _series_navigate_url(session, link))
+
+
+def _go_to_next_unit(session: dict[str, Any], value: Any) -> None:
+    units = session.get("units") or []
+    current = session.get("current_unit") or {}
+    try:
+        wanted = int(value)
+    except (TypeError, ValueError):
+        wanted = int(current.get("number") or 0) + 1
+    unit = _pick_target_unit(units, wanted)
+    if unit:
+        session["target_unit"] = wanted
+        session["unit_resolved_for"] = None
+        session["phase"] = "resolving"
+        session["phase_text"] = f"Opening {unit['label']}…"
+        _set_overlay(session, None)
+        _queue_navigate(session, unit["url"])
+
+
+def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any], top: dict[str, Any]) -> None:
+    source = session["source"]
+    info = _source_info(source)
+
+    # A page the user reached by browsing the site (series or unit page).
+    series_fact = facts.get("series") if isinstance(facts.get("series"), dict) else None
+    page_unit = facts.get("pageUnit") if isinstance(facts.get("pageUnit"), dict) else None
+    page_series: dict[str, Any] | None = None
+    if series_fact and series_fact.get("key") and series_fact.get("url"):
+        parsed = _canonical_series_url(source, series_fact["url"])
+        if parsed:
+            page_series = {
+                "url": parsed[1],
+                "key": parsed[0],
+                "title": _clean_site_title(series_fact.get("title") or page_unit.get("seriesTitle") or ""),
+            }
+    elif page_unit and page_unit.get("seriesUrl"):
+        parsed = _canonical_series_url(source, page_unit["seriesUrl"])
+        if parsed:
+            page_series = {
+                "url": parsed[1],
+                "key": parsed[0],
+                "title": _clean_site_title(page_unit.get("seriesTitle") or ""),
+            }
+    if page_series:
+        session["page_series"] = page_series
+        overlay_id = f"link-page:{page_series['url']}"
+        if session.get("links_prompted") != overlay_id and (session.get("overlay") or {}).get("id") != overlay_id:
+            title = page_series["title"] or "this series"
+            _set_overlay(
+                session,
+                {
+                    "id": overlay_id,
+                    "tone": "brand",
+                    "title": f"Link “{title}” to your list?",
+                    "body": (
+                        f"This will be remembered as the {info['label']} page for “{session['entry_title']}”. "
+                        f"Next time, Watch/Read opens your next {info['unit_one']} directly."
+                    ),
+                    "actions": [
+                        {"id": "link_current_series", "label": f"Link & start {info['unit_one']}", "primary": True},
+                        {"id": "dismiss", "label": "Not now", "primary": False},
+                    ],
+                },
+            )
+            session["links_prompted"] = overlay_id
+        session["phase"] = "confirming"
+        session["phase_text"] = "Confirm this series to link it."
+        return
+
+    # Search results from the site adapter.
+    if facts.get("searchDone"):
+        raw_candidates = facts.get("searchCandidates") if isinstance(facts.get("searchCandidates"), list) else []
+        signature = f"{href}|{len(raw_candidates)}|" + "|".join(
+            str(item.get("url") or "") for item in raw_candidates[:12] if isinstance(item, dict)
+        )
+        if signature != session.get("search_signature"):
+            session["search_signature"] = signature
+            ranked = _rank_candidates(session, raw_candidates)
+            session["candidates"] = ranked
+            session["search_dismissed_signature"] = None
+            if session.get("links_prompted") not in (None, f"link-page:{session.get('page_series', {}).get('url') if session.get('page_series') else ''}"):
+                session["links_prompted"] = None
+            if ranked:
+                overlay = _candidate_overlay(session, ranked)
+                _set_overlay(session, overlay)
+                if _is_confident(ranked):
+                    session["phase"] = "confirming"
+                    session["phase_text"] = f"Found “{ranked[0]['title']}” on {info['label']}. Confirm to link it."
+                else:
+                    session["phase"] = "confirming"
+                    session["phase_text"] = "Pick the right series from the matches."
+            else:
+                error = bool(facts.get("searchError"))
+                _set_overlay(
+                    session,
+                    {
+                        "id": f"no-results:{signature}",
+                        "tone": "warn",
+                        "title": "No matches found automatically" if not error else "Search needs one more step",
+                        "body": (
+                            f"Use the {info['label']} search box in this window and open the right series page. "
+                            "Anime Tracker will ask before linking it."
+                        ),
+                        "actions": [{"id": "dismiss", "label": "Got it", "primary": True}],
+                    },
+                )
+                session["phase"] = "searching"
+                session["phase_text"] = "Search manually on the site and open the right series."
+        return
+
+    # Still waiting for the adapter (page loading, challenge passed, fetch in flight).
+    session["phase"] = "searching"
+    session["phase_text"] = f"Searching {info['label']} for “{session['entry_title']}”…"
+
+
+def _process_linked(
+    session: dict[str, Any],
+    href: str,
+    facts: dict[str, Any],
+    top: dict[str, Any],
+    snapshots: list[dict[str, Any]],
+) -> None:
+    source = session["source"]
+    info = _source_info(source)
+    link = session["link"]
+    link_key = link["series_key"]
+    series_fact = facts.get("series") if isinstance(facts.get("series"), dict) else None
+    page_unit = facts.get("pageUnit") if isinstance(facts.get("pageUnit"), dict) else None
+
+    if series_fact and series_fact.get("key"):
+        parsed = _canonical_series_url(source, series_fact.get("url") or href)
+        fact_key = parsed[0] if parsed else str(series_fact.get("key"))
+        fact_url = parsed[1] if parsed else link["series_url"]
+        if fact_key != link_key:
+            page_series = {"url": fact_url, "key": fact_key, "title": _clean_site_title(series_fact.get("title") or "")}
+            session["page_series"] = page_series
+            _set_overlay(
+                session,
+                {
+                    "id": f"different-series:{fact_key}:{link_key}",
+                    "tone": "warn",
+                    "title": "This is a different series",
+                    "body": (
+                        f"“{session['entry_title']}” is linked to {link.get('series_title') or link['series_url']}. "
+                        "Link this page instead, or go back to the linked series."
+                    ),
+                    "actions": [
+                        {"id": "relink_current", "label": "Link this series instead", "primary": False},
+                        {"id": "dismiss", "label": "Keep current link", "primary": True},
+                    ],
+                },
+            )
+            session["phase"] = "linked"
+            session["phase_text"] = "Opened a different series than the linked one."
+            return
+
+        session["phase"] = "resolving"
+        if facts.get("unitsBusy"):
+            session["phase_text"] = f"Loading the {info['unit_many']} list…"
+            return
+        units = _normalize_units(source, facts.get("units") if isinstance(facts.get("units"), list) else [])
+        session["units"] = units
+        session["page_unit"] = None
+        if not units:
+            _set_overlay(
+                session,
+                {
+                    "id": f"no-units:{link_key}",
+                    "tone": "warn",
+                    "title": f"No {info['unit_many']} found on this series page",
+                    "body": "The site layout may have changed. Open the series page or pick an episode/chapter manually.",
+                    "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+                },
+            )
+            session["phase"] = "linked"
+            session["phase_text"] = f"Opened the series page for “{session['entry_title']}”."
+            return
+        target = int(session.get("target_unit") or 1)
+        unit = _pick_target_unit(units, target)
+        if unit is None:
+            _set_overlay(
+                session,
+                {
+                    "id": f"unit-missing:{link_key}:{target}:{len(units)}:{units[0]['url']}",
+                    "tone": "warn",
+                    "title": f"Couldn't find {info['unit_word']} {target} automatically",
+                    "body": (
+                        f"Opened the series page for “{session['entry_title']}”. Pick the {info['unit_one']} "
+                        "there; tracking still updates from the page you open."
+                    ),
+                    "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+                },
+            )
+            session["phase"] = "linked"
+            session["phase_text"] = f"Opened the series page — pick your next {info['unit_one']}."
+            return
+        resolved_signature = f"{link_key}:{target}:{len(units)}:{unit['url']}"
+        if session.get("unit_resolved_for") != resolved_signature:
+            session["unit_resolved_for"] = resolved_signature
+            session["phase_text"] = f"Opening {unit['label']}…"
+            _set_overlay(session, None)
+            _queue_navigate(session, unit["url"])
+        return
+
+    if page_unit:
+        unit_series_url = page_unit.get("seriesUrl") or ""
+        parsed = _canonical_series_url(source, unit_series_url) if unit_series_url else None
+        unit_key = parsed[0] if parsed else str(page_unit.get("seriesKey") or "")
+        if not unit_key:
+            # Fall back to the URL pattern for the page itself.
+            if source == MANGA_SOURCE:
+                match = _WEEBCENTRAL_CHAPTER_RE.match(href)
+                unit_key = link_key if match and not unit_series_url else ""
+            elif source == ANIME_SOURCE:
+                match = _ANIMEPAHE_PLAY_RE.match(href)
+                unit_key = match.group(1) if match else ""
+        if unit_key and unit_key != link_key:
+            session["phase"] = "linked"
+            session["phase_text"] = "This page belongs to a different series — not updating your list."
+            _set_overlay(
+                session,
+                {
+                    "id": f"other-unit:{unit_key}:{link_key}",
+                    "tone": "warn",
+                    "title": "Not tracking this page",
+                    "body": f"It belongs to a different series than the one linked to “{session['entry_title']}”.",
+                    "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+                },
+            )
+            return
+        _process_unit_page(session, href, page_unit, top, snapshots)
+        return
+
+    # Home/search page while a link exists: wait quietly.
+    session["phase"] = "linked"
+    session["phase_text"] = f"Linked to “{link.get('series_title') or link['series_url']}”. Waiting for a {info['unit_one']} page."
+    if (session.get("overlay") or {}).get("tone") not in ("success",):
+        _set_overlay(session, None)
+
+
+def _process_unit_page(
+    session: dict[str, Any],
+    href: str,
+    page_unit: dict[str, Any],
+    top: dict[str, Any],
+    snapshots: list[dict[str, Any]],
+) -> None:
+    source = session["source"]
+    info = _source_info(source)
+    number = _unit_number_from(page_unit.get("number"), page_unit.get("label"), page_unit.get("title"))
+    if number is None or number <= 0:
+        session["phase"] = "linked"
+        session["phase_text"] = f"On a {info['unit_one']} page, but the {info['unit_one']} number wasn't detected."
+        return
+    label = _unit_label(session, number, page_unit.get("label"))
+    now = time.monotonic()
+    current = session.get("current_unit")
+    visible = _snapshot_is_visible(top)
+
+    if not current or current.get("url") != href or int(current.get("number") or 0) != number:
+        # Leaving an episode via the site's next-episode button (or Next action)
+        # confirms the previous episode, but skipping far ahead does not.
+        if (
+            current is not None
+            and session["media_type"] == "ANIME"
+            and int(current.get("number") or 0) == number - 1
+            and not current.get("completed")
+        ):
+            _apply_progress(
+                session,
+                int(current["number"]),
+                current["label"],
+                reason="moved to next episode",
+            )
+            current["completed"] = True
+        session["current_unit"] = {
+            "number": number,
+            "label": label,
+            "url": href,
+            "first_seen": now,
+            "completed": False,
+            "visibility_seen": visible,
+        }
+    current = session["current_unit"]
+    if visible:
+        current["visibility_seen"] = True
+    session["page_unit"] = page_unit
+    session["phase"] = "watching" if session["media_type"] == "ANIME" else "reading"
+    session["phase_text"] = (
+        f"Watching {label} — auto-saves when you finish or press next."
+        if session["media_type"] == "ANIME"
+        else f"Reading {label} — loose mode saves it as read shortly after it opens."
+    )
+
+    if session["media_type"] == "MANGA":
+        if (
+            not current.get("completed")
+            and current.get("visibility_seen")
+            and visible
+            and now - float(current.get("first_seen") or now) >= MANGA_LOOSE_DWELL_SECONDS
+        ):
+            _apply_progress(session, number, label, reason="opened")
+            current["completed"] = True
+            next_unit = _pick_target_unit(session.get("units") or [], number + 1)
+            if next_unit is not None:
+                _set_overlay(
+                    session,
+                    {
+                        "id": f"next:{session['entry_id']}:{number}:{next_unit['url']}",
+                        "tone": "success",
+                        "title": f"{label} marked as read",
+                        "body": f"“{session['entry_title']}” is now at {session.get('progress')}/{session.get('total_units') or '?'}. Continue when you're ready.",
+                        "actions": [
+                            {
+                                "id": "next_unit",
+                                "value": int(next_unit["number"]) if next_unit.get("number") is not None else number + 1,
+                                "label": f"Read next: {next_unit['label']}",
+                                "primary": True,
+                            },
+                            {"id": "dismiss", "label": "Stay here", "primary": False},
+                        ],
+                    },
+                )
+            else:
+                _show_toast(session, f"{label} marked as read", f"“{session['entry_title']}” is now at {session.get('progress')}.")
+        return
+
+    # Anime: look at the video state reported from every accessible frame.
+    if current.get("completed"):
+        return
+    videos: list[dict[str, Any]] = []
+    for snapshot in snapshots:
+        for video in snapshot.get("videos") or []:
+            if isinstance(video, dict):
+                videos.append(video)
+    if not videos:
+        return
+    completed = False
+    reason = ""
+    for video in videos:
+        try:
+            duration = float(video.get("duration") or 0)
+            position = float(video.get("currentTime") or 0)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(duration) or duration <= 0:
+            continue
+        ended = bool(video.get("ended"))
+        if ended or position >= max(0.0, duration * PROGRESS_THRESHOLD):
+            if ended or position >= 5.0:
+                completed = True
+                reason = "finished" if ended else f"{int(round((position / duration) * 100))}% watched"
+                break
+    if completed:
+        _apply_progress(session, number, label, reason=reason)
+        current["completed"] = True
+        next_unit = _pick_target_unit(session.get("units") or [], number + 1)
+        if next_unit is not None:
+            _set_overlay(
+                session,
+                {
+                    "id": f"next:{session['entry_id']}:{number}:{next_unit['url']}",
+                    "tone": "success",
+                    "title": f"{label} watched",
+                    "body": f"Saved “{session['entry_title']}” at {session.get('progress')}/{session.get('total_units') or '?'}. Continue when you're ready.",
+                    "actions": [
+                        {"id": "next_unit", "value": int(next_unit["number"]) if next_unit.get("number") is not None else number + 1, "label": f"Watch next: {next_unit['label']}", "primary": True},
+                        {"id": "dismiss", "label": "Stay here", "primary": False},
+                    ],
+                },
+            )
+        else:
+            _show_toast(session, f"{label} watched", f"Saved “{session['entry_title']}” at {session.get('progress')}.", 5000)
+
+
+def _process_snapshot(session: dict[str, Any], top: dict[str, Any], snapshots: list[dict[str, Any]]) -> None:
+    href = str(top.get("href") or "").strip()
+    session["page"] = {"url": href, "title": top.get("title")}
+    facts = top.get("facts") if isinstance(top.get("facts"), dict) else {}
+    site = _detect_source(href)
+    source = session["source"]
+    info = _source_info(source)
+
+    if _is_challenge(top):
+        _set_overlay(
+            session,
+            {
+                "id": "challenge",
+                "tone": "warn",
+                "title": "Finish the site check in this window",
+                "body": (
+                    "The site is verifying the browser. Complete the check normally — Anime Tracker "
+                    "will pick up automatically once the page loads."
+                ),
+                "actions": [{"id": "dismiss", "label": "Hide", "primary": False}],
+            },
+        )
+        session["phase"] = "challenge"
+        session["phase_text"] = "Waiting for the site security check to finish in the managed window…"
+        return
+
+    if site != source:
+        _set_overlay(session, None)
+        session["phase"] = "waiting"
+        session["phase_text"] = (
+            f"Open a {info['label']} page in the managed window to keep tracking." if site is None else
+            f"This session tracks {info['media_type'].lower()} on {info['label']}. Use the app to open your other title."
+        )
+        return
+
+    if session.get("link") is None:
+        _process_unlinked(session, href, facts, top)
+    else:
+        _process_linked(session, href, facts, top, snapshots)
+
+
+def browser_observe(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Endpoint used by the managed browser subprocess."""
+
+    global _LAST_BROWSER_ERROR
+    with _LOCK:
+        session = _SESSION
+        if session is None or session.get("id") != session_id:
+            return {"ok": False, "stop": True, "message": "Tracking session ended."}
+        if payload.get("fatal") or payload.get("error"):
+            message = str(payload.get("fatal") or payload.get("error") or "Managed browser failed.")
+            _LAST_BROWSER_ERROR = message
+            globals()["_SESSION"] = None
+            globals()["_PROCESS"] = None
+            return {"ok": False, "stop": True, "message": message}
+        session["last_seen_at"] = utc_now_iso()
+        session["last_seen_monotonic"] = time.monotonic()
+        session["blocked_count"] = max(
+            int(session.get("blocked_count") or 0), int(payload.get("blockedCount") or 0)
+        )
+        action = payload.get("action")
+        if isinstance(action, dict) and action.get("action"):
+            _handle_action(session, action.get("action"), action.get("value"))
+        snapshots = payload.get("snapshots") if isinstance(payload.get("snapshots"), list) else []
+        snapshots = [item for item in snapshots if isinstance(item, dict)][:12]
+        top = next((item for item in snapshots if item.get("top")), None)
+        if top is not None:
+            _process_snapshot(session, top, snapshots)
+        navigate = session.get("pending_navigate")
+        return {
+            "ok": True,
+            "session": _session_summary(session),
+            "navigate": navigate,
+            "overlay": session.get("overlay"),
+        }
+
+
+def browser_poll(session_id: str) -> dict[str, Any]:
+    """Lightweight control check (used by tests and as a fallback)."""
+
+    with _LOCK:
+        session = _SESSION
+        if session is None or session.get("id") != session_id:
+            return {"ok": False, "stop": True}
+        return {
+            "ok": True,
+            "session": _session_summary(session),
+            "navigate": session.get("pending_navigate"),
+            "overlay": session.get("overlay"),
+        }
+
+
+def reset_runtime_for_tests() -> None:
+    """Clear in-memory session state without touching the database."""
+
+    global _SESSION, _PROCESS, _LAST_BROWSER_ERROR
+    with _LOCK:
+        _SESSION = None
+        _PROCESS = None
+        _LAST_BROWSER_ERROR = None

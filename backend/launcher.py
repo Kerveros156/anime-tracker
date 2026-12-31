@@ -373,6 +373,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    if "--tracking-browser" in raw_args:
+        # The optional managed tracking browser re-enters the frozen app with
+        # this flag (see app.tracking._spawn_browser).
+        from tracking_browser import main as tracking_browser_main
+
+        return tracking_browser_main([arg for arg in raw_args if arg != "--tracking-browser"])
     args = parse_args(argv)
     if args.version:
         if sys.stdout is not None:

@@ -6,15 +6,19 @@ import {
   Cpu,
   DatabaseBackup,
   Download,
+  Eye,
   HardDriveDownload,
   Heart,
   Layers,
   Loader2,
   Palette,
+  Power,
+  PowerOff,
   RefreshCw,
   Save,
   ShieldCheck,
   SlidersHorizontal,
+  Trash2,
   X,
 } from 'lucide-react'
 import { api } from '../api'
@@ -143,6 +147,8 @@ export default function SettingsModal({
   onOpenModels,
   theme,
   onThemeChange,
+  tracking: trackingProp,
+  onTrackingChanged,
 }) {
   const [numCtx, setNumCtx] = useState(settings?.num_ctx ?? 32768)
   const [keepAlive, setKeepAlive] = useState(settings?.keep_alive ?? '5m')
@@ -155,7 +161,12 @@ export default function SettingsModal({
   const [syncResult, setSyncResult] = useState(null)
   const [exporting, setExporting] = useState(false)
   const [exportError, setExportError] = useState(null)
+  const [trackingState, setTrackingState] = useState(trackingProp || null)
+  const [trackingAction, setTrackingAction] = useState(null)
+  const [trackingError, setTrackingError] = useState(null)
+  const [confirmRemoveTracking, setConfirmRemoveTracking] = useState(false)
   const panelRef = useRef(null)
+  const tracking = trackingState || trackingProp
 
   useEffect(() => {
     if (!open) return
@@ -165,7 +176,55 @@ export default function SettingsModal({
     setListSettingError(null)
     setSyncError(null)
     setExportError(null)
+    setTrackingError(null)
+    setConfirmRemoveTracking(false)
   }, [open, settings?.num_ctx, settings?.keep_alive])
+
+  useEffect(() => {
+    if (trackingProp) setTrackingState(trackingProp)
+  }, [trackingProp])
+
+  useEffect(() => {
+    if (!open) return undefined
+    let cancelled = false
+    api
+      .getTrackingStatus()
+      .then((data) => {
+        if (cancelled || !data) return
+        setTrackingState(data)
+        onTrackingChanged?.(data)
+      })
+      .catch(() => {
+        // The status stays at the last known value.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, onTrackingChanged])
+
+  const handleTrackingAction = async (action) => {
+    if (trackingAction) return
+    setTrackingAction(action)
+    setTrackingError(null)
+    try {
+      const updated = await api.setTrackingFeature(action)
+      setTrackingState(updated)
+      onTrackingChanged?.(updated)
+      setConfirmRemoveTracking(false)
+      const messages = {
+        enable: 'Watch/Read tracking is on. Use Watch or Read on an active title.',
+        disable: 'Watch/Read tracking is turned off. Your site links and browser data are kept.',
+        uninstall:
+          'Tracking removed. The managed browser profile, filter cache, site links and tracking history were deleted.',
+      }
+      notify?.(messages[action] || 'Tracking settings updated.', 'success')
+      if (action === 'uninstall') onDataChanged?.()
+    } catch (err) {
+      setTrackingError(err?.message || 'Could not update watch/read tracking.')
+    } finally {
+      setTrackingAction(null)
+    }
+  }
 
   useEffect(() => {
     if (!open) return undefined
@@ -597,6 +656,190 @@ export default function SettingsModal({
                 {dirty ? 'Save engine settings' : 'Saved'}
               </button>
             </div>
+          </section>
+
+          {/* Watch/Read tracking */}
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-violet-500/10 text-violet-800">
+                  <Eye size={16} />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">
+                      Watch &amp; Read tracking
+                    </h3>
+                    <span
+                      className={cn(
+                        'chip px-2 py-0.5 text-[9.5px]',
+                        tracking?.state === 'enabled'
+                          ? 'border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
+                          : tracking?.state === 'disabled'
+                            ? 'border-amber-700/35 bg-amber-500/15 text-amber-900'
+                            : 'border-ink/20 bg-paper-100 text-ink-600',
+                      )}
+                    >
+                      {tracking?.state === 'enabled'
+                        ? 'Enabled'
+                        : tracking?.state === 'disabled'
+                          ? 'Installed, turned off'
+                          : tracking?.state === 'unset'
+                            ? 'Not set up'
+                            : 'Not installed'}
+                    </span>
+                  </div>
+                  <p className="mt-1 max-w-lg text-[11.5px] leading-relaxed text-ink-500">
+                    Opens an app-managed browser window at your next episode or chapter, with the site’s real
+                    player/reader, built-in ad &amp; tracker blocking and automatic progress updates you can undo.
+                    Optional — disabling keeps your links and data; removing deletes everything this feature added.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {tracking?.state === 'enabled' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleTrackingAction('disable')}
+                    disabled={Boolean(trackingAction)}
+                    className="btn-ghost h-10 px-4 text-[12.5px]"
+                  >
+                    {trackingAction === 'disable' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <PowerOff size={14} />
+                    )}
+                    Disable
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleTrackingAction('enable')}
+                    disabled={Boolean(trackingAction) || tracking?.browser_available === false}
+                    title={
+                      tracking?.browser_available === false
+                        ? 'Microsoft Edge WebView2 and the optional pywebview component are required.'
+                        : 'Enable watch/read tracking'
+                    }
+                    className="btn-primary h-10 px-4 text-[12.5px]"
+                  >
+                    {trackingAction === 'enable' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Power size={14} />
+                    )}
+                    Enable tracking
+                  </button>
+                )}
+                {(tracking?.state === 'enabled' || tracking?.state === 'disabled') && (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveTracking(true)}
+                    disabled={Boolean(trackingAction)}
+                    className="btn-ghost h-10 px-3.5 text-[12.5px] text-rose-700 hover:border-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                  >
+                    <Trash2 size={14} />
+                    Remove
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="mt-3.5 grid gap-2 sm:grid-cols-3">
+              <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 px-3 py-2">
+                <div className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                  Sources
+                </div>
+                <div className="mt-1 text-[11.5px] font-semibold text-ink-800">
+                  {(tracking?.sources || [])
+                    .map((source) => `${source.media_type === 'ANIME' ? 'Anime' : 'Manga'}: ${source.label}`)
+                    .join(' · ') || 'Anime: AnimePahe · Manga: Weeb Central'}
+                </div>
+              </div>
+              <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 px-3 py-2">
+                <div className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                  Browser
+                </div>
+                <div className="mt-1 text-[11.5px] font-semibold text-ink-800">
+                  {tracking?.browser_label || 'Microsoft Edge WebView2'}
+                </div>
+              </div>
+              <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 px-3 py-2">
+                <div className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                  Space used
+                </div>
+                <div className="mt-1 text-[11.5px] font-semibold text-ink-800">
+                  {tracking?.storage_bytes > 0
+                    ? `${tracking.storage_mb < 0.1 ? '< 0.1' : tracking.storage_mb.toFixed(1)} MB`
+                    : '0 MB'}
+                  {tracking?.state === 'unset' || tracking?.state === 'not_installed'
+                    ? ' — nothing downloaded yet'
+                    : ' — profile + ad filters'}
+                </div>
+              </div>
+            </div>
+
+            {tracking?.browser_available === false && (
+              <p className="mt-3 rounded-xl border-[1.5px] border-amber-700/35 bg-amber-100/70 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-amber-950">
+                Watch/Read tracking needs Microsoft Edge WebView2 and the optional pywebview component. Run the
+                installed Windows desktop build (or install <code className="font-mono">pywebview</code> in the
+                backend environment) to enable it.
+              </p>
+            )}
+
+            {tracking?.state !== 'unset' && tracking?.state !== 'not_installed' && (
+              <p className="mt-3 flex items-start gap-2 rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-3.5 py-2.5 text-[11px] leading-relaxed text-ink-600">
+                <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-700" />
+                <span>
+                  Ad blocking uses EasyList + EasyPrivacy domain rules with player/reader hosts excluded. Synced
+                  browser storage is limited to the managed window. If you click Watch/Read and close right away,
+                  that unit may count; fix it with the normal progress controls or Undo.
+                </span>
+              </p>
+            )}
+
+            {confirmRemoveTracking && (
+              <div className="mt-3.5 rounded-xl border-[1.5px] border-rose-700/35 bg-rose-100/70 p-3.5 text-rose-950">
+                <p className="text-[12px] font-semibold">Remove watch/read tracking?</p>
+                <p className="mt-1 text-[11.5px] leading-relaxed">
+                  This closes the managed window and deletes the browser profile, downloaded filter cache, saved
+                  site links and tracking history. Your list, ranks, notes and progress are kept.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleTrackingAction('uninstall')}
+                    disabled={Boolean(trackingAction)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] border-rose-800/50 bg-rose-700 px-3.5 text-[12px] font-semibold text-white transition-colors hover:bg-rose-800 disabled:opacity-50"
+                  >
+                    {trackingAction === 'uninstall' ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Trash2 size={13} />
+                    )}
+                    Remove everything
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmRemoveTracking(false)}
+                    disabled={Boolean(trackingAction)}
+                    className="btn-ghost h-9 px-3.5 text-[12px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {trackingError && (
+              <div
+                role="alert"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
+                {trackingError}
+              </div>
+            )}
           </section>
 
           {/* AI models */}

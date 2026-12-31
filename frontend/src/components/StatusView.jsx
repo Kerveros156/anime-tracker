@@ -2,12 +2,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity,
   AlertCircle,
+  BookOpen,
   CalendarClock,
   Check,
   ChevronRight,
   Clock3,
+  Eye,
   Loader2,
   Minus,
+  Play,
   Plus,
 } from 'lucide-react'
 import { api } from '../api'
@@ -137,11 +140,26 @@ function ProgressControl({ entry, disabled, onCommit }) {
   )
 }
 
-function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) {
+function StatusCard({
+  entry,
+  nowMs,
+  onCommit,
+  onComplete,
+  onOpenDetail,
+  busy,
+  tracking,
+  trackingBusy,
+  onTrack,
+  onOpenTrackingSettings,
+}) {
   const units = UNIT_LABELS[entry.media_type] || UNIT_LABELS.ANIME
   const behind = computeBehind(entry)
   const nextRelease = nextReleaseInfo(entry, nowMs)
   const completed = Boolean(entry.user_completed)
+  const progressNow = Number(entry.progress || 0)
+  const cap = entry.total_units ?? entry.latest_aired_unit ?? null
+  const nextUnit = cap != null && cap > 0 && progressNow >= cap ? Math.max(1, progressNow) : progressNow + 1
+  const trackOpen = trackingBusy === `open:${entry.id}`
   const totalForBar = entry.total_units ?? entry.latest_aired_unit ?? null
   const barPercent =
     totalForBar && Number(totalForBar) > 0
@@ -270,6 +288,34 @@ function StatusCard({ entry, nowMs, onCommit, onComplete, onOpenDetail, busy }) 
           )}
 
           <div className="mt-3.5 flex flex-wrap items-center gap-2">
+            {tracking?.state === 'enabled' ? (
+              <button
+                type="button"
+                onClick={() => onTrack?.(entry)}
+                disabled={busy || trackOpen}
+                title={`Open “${entry.title}” in the managed browser at ${units.short} ${nextUnit}`}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] border-brand-700/45 bg-brand-500 px-3 text-[12px] font-semibold text-brand-fg shadow-xs transition-all hover:bg-brand-600 active:translate-x-px active:translate-y-px disabled:cursor-not-allowed disabled:opacity-55"
+              >
+                {trackOpen ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : entry.media_type === 'ANIME' ? (
+                  <Play size={13} />
+                ) : (
+                  <BookOpen size={13} />
+                )}
+                {entry.media_type === 'ANIME' ? 'Watch' : 'Read'} {units.short} {nextUnit}
+              </button>
+            ) : tracking ? (
+              <button
+                type="button"
+                onClick={onOpenTrackingSettings}
+                title="Watch/Read tracking is optional and off. Turn it on in Settings."
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border-[1.5px] border-dashed border-ink/35 bg-paper-50 px-3 text-[12px] font-semibold text-ink-700 transition-colors hover:border-brand-600 hover:text-brand-700"
+              >
+                <Eye size={13} />
+                {entry.media_type === 'ANIME' ? 'Watch' : 'Read'} in browser
+              </button>
+            ) : null}
             <ProgressControl entry={entry} disabled={busy} onCommit={(value) => onCommit(entry, value)} />
             <button
               type="button"
@@ -315,6 +361,10 @@ export default function StatusView({
   totalEntries,
   romanceMode = false,
   categoryCounts,
+  tracking = null,
+  trackingBusy = null,
+  onTrack,
+  onOpenTrackingSettings,
 }) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
@@ -606,6 +656,10 @@ export default function StatusView({
                 onCommit={handleCommit}
                 onComplete={handleComplete}
                 onOpenDetail={setDetailEntry}
+                tracking={tracking}
+                trackingBusy={trackingBusy}
+                onTrack={onTrack}
+                onOpenTrackingSettings={onOpenTrackingSettings}
               />
             ))}
           </div>

@@ -13,6 +13,8 @@ import SettingsModal from './components/SettingsModal'
 import ModelPickerModal from './components/ModelPickerModal'
 import UpdateBanner from './components/UpdateBanner'
 import UpdateModal from './components/UpdateModal'
+import TrackingPrompt from './components/TrackingPrompt'
+import TrackingBanner from './components/TrackingBanner'
 import Toasts from './components/Toasts'
 
 const EMPTY_STATS = {
@@ -48,12 +50,19 @@ export default function App() {
   const [health, setHealth] = useState(null)
   const [catalog, setCatalog] = useState(null)
   const [bootSettled, setBootSettled] = useState(false)
+  const [catalogSettled, setCatalogSettled] = useState(false)
   const [onboardingResolved, setOnboardingResolved] = useState(false)
   const [modelsModalOpen, setModelsModalOpen] = useState(false)
   const [startingOllama, setStartingOllama] = useState(false)
   const [updateInfo, setUpdateInfo] = useState(null)
   const [updateModalOpen, setUpdateModalOpen] = useState(false)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
+
+  // Optional managed-browser watch/read tracking.
+  const [tracking, setTracking] = useState(null)
+  const [trackingBusy, setTrackingBusy] = useState(null)
+  const trackingRevisionRef = useRef(-1)
+  const trackingBusyRef = useRef(null)
 
   const onlineRef = useRef(null)
   const activeModelRef = useRef(null)
@@ -122,6 +131,137 @@ export default function App() {
     loadStats()
     setRefreshKey((key) => key + 1)
   }, [loadStats])
+
+  // ---------------------------------------------------------------- tracking
+  const applyTrackingStatus = useCallback(
+    (data) => {
+      if (!data) return
+      setTracking(data)
+      if (data.revision != null && data.revision !== trackingRevisionRef.current) {
+        const hadRevision = trackingRevisionRef.current !== -1
+        trackingRevisionRef.current = data.revision
+        // The first status load only establishes the baseline.
+        if (hadRevision) handleDataChanged()
+      }
+    },
+    [handleDataChanged],
+  )
+
+  useEffect(() => {
+    let cancelled = false
+    let timer = null
+    const poll = async () => {
+      let delay = 5000
+      try {
+        const data = await api.getTrackingStatus()
+        if (cancelled) return
+        applyTrackingStatus(data)
+        if (data?.active_session) delay = 1200
+        else if (data?.state === 'enabled') delay = 3000
+        else delay = 8000
+      } catch {
+        delay = 5000
+      }
+      if (!cancelled) timer = window.setTimeout(poll, delay)
+    }
+    poll()
+    return () => {
+      cancelled = true
+      if (timer) window.clearTimeout(timer)
+    }
+  }, [applyTrackingStatus])
+
+  const beginTrackingAction = useCallback((key) => {
+    if (trackingBusyRef.current) return false
+    trackingBusyRef.current = key
+    setTrackingBusy(key)
+    return true
+  }, [])
+
+  const endTrackingAction = useCallback(() => {
+    trackingBusyRef.current = null
+    setTrackingBusy(null)
+  }, [])
+
+  const handleTrackingFeature = useCallback(
+    async (action) => {
+      if (!beginTrackingAction(action)) return
+      try {
+        const data = await api.setTrackingFeature(action)
+        applyTrackingStatus(data)
+        if (action === 'enable') {
+          const unavailable = data?.browser_available === false
+          notify(
+            unavailable
+              ? 'Watch/Read tracking is on, but the managed browser is not available in this build.'
+              : 'Watch/Read tracking is on. Use Watch or Read on an active title.',
+            unavailable ? 'info' : 'success',
+          )
+        }
+      } catch (err) {
+        notify(err?.message || 'Could not update watch/read tracking.', 'error')
+      } finally {
+        endTrackingAction()
+      }
+    },
+    [applyTrackingStatus, beginTrackingAction, endTrackingAction, notify],
+  )
+
+  const handleTrackEntry = useCallback(
+    async (entry) => {
+      if (!entry) return
+      if (tracking?.state !== 'enabled') {
+        notify('Turn on Watch/Read tracking in Settings first.', 'info')
+        return
+      }
+      if (!beginTrackingAction(`open:${entry.id}`)) return
+      try {
+        const data = await api.openTracking(entry.id)
+        applyTrackingStatus(data)
+      } catch (err) {
+        notify(err?.message || 'Could not open the managed browser.', 'error')
+      } finally {
+        endTrackingAction()
+      }
+    },
+    [applyTrackingStatus, beginTrackingAction, endTrackingAction, notify, tracking?.state],
+  )
+
+  const handleCloseTracking = useCallback(async () => {
+    if (!beginTrackingAction('close')) return
+    try {
+      const data = await api.closeTracking()
+      applyTrackingStatus(data)
+    } catch (err) {
+      notify(err?.message || 'Could not close the managed browser.', 'error')
+    } finally {
+      endTrackingAction()
+    }
+  }, [applyTrackingStatus, beginTrackingAction, endTrackingAction, notify])
+
+  const handleUndoTracking = useCallback(
+    async (eventId) => {
+      if (!beginTrackingAction('undo')) return
+      try {
+        const data = await api.undoTrackingEvent(eventId)
+        applyTrackingStatus(data)
+        handleDataChanged()
+        notify('Progress change undone.', 'success')
+      } catch (err) {
+        notify(err?.message || 'Could not undo that progress update.', 'error')
+      } finally {
+        endTrackingAction()
+      }
+    },
+    [applyTrackingStatus, beginTrackingAction, endTrackingAction, handleDataChanged, notify],
+  )
+
+  const handleTrackingChanged = useCallback(
+    (data) => {
+      applyTrackingStatus(data)
+    },
+    [applyTrackingStatus],
+  )
 
   // ---------------------------------------------------------------- catalog / updates
   const loadCatalog = useCallback(async ({ silent = false } = {}) => {
@@ -351,6 +491,7 @@ export default function App() {
       } catch {
         // catalog is retried when the model manager or onboarding opens
       }
+      if (!cancelled) setCatalogSettled(true)
     }
     bootstrap()
     const settleTimer = window.setTimeout(() => setBootSettled(true), 1800)
@@ -538,6 +679,13 @@ export default function App() {
       !onboardingResolved &&
       !catalogHasInstalled,
   )
+  const trackingPromptOpen = Boolean(
+    tracking &&
+      tracking.state === 'unset' &&
+      bootSettled &&
+      catalogSettled &&
+      !onboardingOpen,
+  )
 
   const engineProps = {
     activeModel: currentModel,
@@ -614,6 +762,14 @@ export default function App() {
           </div>
         )}
 
+        <TrackingBanner
+          tracking={tracking}
+          busy={trackingBusy === 'close' || trackingBusy === 'undo'}
+          onCloseSession={handleCloseTracking}
+          onUndo={handleUndoTracking}
+          onDismissError={handleCloseTracking}
+        />
+
         <main className="relative min-h-0 flex-1 overflow-hidden">
           <div className={cn('h-full', tab === 'chat' ? 'block' : 'hidden')} aria-hidden={tab !== 'chat'}>
             <ChatView
@@ -643,6 +799,10 @@ export default function App() {
               totalEntries={stats.entries}
               romanceMode={Boolean(settings?.romance_category)}
               categoryCounts={stats.categories}
+              tracking={tracking}
+              trackingBusy={trackingBusy}
+              onTrack={handleTrackEntry}
+              onOpenTrackingSettings={() => setSettingsOpen(true)}
             />
           </div>
           <div
@@ -681,6 +841,8 @@ export default function App() {
         onOpenModels={openModelsModal}
         theme={uiTheme}
         onThemeChange={handleThemeChange}
+        tracking={tracking}
+        onTrackingChanged={handleTrackingChanged}
       />
 
       <ModelPickerModal
@@ -713,6 +875,14 @@ export default function App() {
         info={updateInfo}
         health={health}
         onClose={() => setUpdateModalOpen(false)}
+      />
+
+      <TrackingPrompt
+        open={trackingPromptOpen}
+        busy={trackingBusy === 'enable' || trackingBusy === 'decline' ? trackingBusy : null}
+        browserAvailable={tracking?.browser_available !== false}
+        onEnable={() => handleTrackingFeature('enable')}
+        onDecline={() => handleTrackingFeature('decline')}
       />
 
       <Toasts toasts={toasts} onDismiss={dismissToast} />
