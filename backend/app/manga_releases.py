@@ -25,10 +25,11 @@ def publisher_page(raw: dict) -> tuple[str, str] | None:
             continue
         if url.scheme != "https":
             continue
-        if url.netloc == "www.webtoons.com" and re.fullmatch(r"/en/[a-z0-9-]+/[a-z0-9-]+/list/?", url.path):
+        webtoon = re.fullmatch(r"(/en/[a-z0-9-]+/[a-z0-9-]+)/(?:list|viewer)/?", url.path)
+        if (url.netloc == "webtoons.com" or url.netloc.endswith(".webtoons.com")) and webtoon:
             title_id = parse_qs(url.query).get("title_no", [""])[0]
             if re.fullmatch(r"[0-9]+", title_id):
-                return "WEBTOON (English)", f"https://www.webtoons.com{url.path}?title_no={title_id}"
+                return "WEBTOON (English)", f"https://www.webtoons.com{webtoon[1]}/list?title_no={title_id}"
         if url.netloc == "ganma.jp" and re.fullmatch(r"/(?:web/magazine/)?[a-zA-Z0-9_-]+/?", url.path):
             slug = url.path.rstrip("/").rsplit("/", 1)[-1]
             return "GANMA! (Japanese)", f"https://ganma.jp/web/magazine/{slug}"
@@ -51,8 +52,8 @@ def parse_chapter_listing(provider: str, markup: str) -> tuple[int | None, str |
         if not subject:
             continue
         chapter = re.match(
-            r"\s*(?:episode|ep\.?|chapter|ch\.?)\s*#?([0-9]+)\b(?!\.\d)",
-            unescape(subject[1]),
+            r"\s*(?:season\s+\d+\s*[-:]?\s*)?(?:episode|ep\.?|chapter|ch\.?|#)\s*([0-9]+)\b(?!\.\d)",
+            normalize("NFKC", unescape(subject[1])),
             re.IGNORECASE,
         )
         if not chapter:
@@ -137,9 +138,9 @@ async def fetch_catalog_chapters(client: httpx.AsyncClient, raw: dict) -> tuple[
         title.strip() for key in ("romaji", "english", "native")
         if isinstance(title := block.get(key), str) and title.strip()
     ))
-    for title in titles[:2]:
+    for title in titles:
         response = await client.get(
-            f"{_MANGADEX_API}/manga", params={"title": title, "limit": 12},
+            f"{_MANGADEX_API}/manga", params={"title": title, "limit": 20},
             timeout=5.0, follow_redirects=False,
         )
         response.raise_for_status()

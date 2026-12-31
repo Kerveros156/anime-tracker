@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 
-from app import anilist, entries
+from app import anilist, entries, manga_releases
 from app.db import db_session
 
 
@@ -1190,3 +1190,173 @@ def test_legacy_entry_picks_up_next_release_on_first_list(client, monkeypatch):
     assert entry["next_release"]["part_id"] == 2
     assert entry["next_release"]["label"] == "Season 2"
     assert entry["next_release"]["date"] == "2027-12-21"
+
+
+def test_short_tv_seasons_group_and_missing_season_year_uses_start_date(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Short Show",
+            fmt="TV_SHORT",
+            episodes=12,
+            year=2023,
+            related=[("SEQUEL", 2, "ANIME", "TV_SHORT")],
+        ),
+        2: raw_media(
+            2,
+            "Short Show 2",
+            fmt="TV_SHORT",
+            episodes=12,
+            year=2024,
+            start_date={"year": 2024, "month": 4, "day": 2},
+            related=[("PREQUEL", 1, "ANIME", "TV_SHORT")],
+        ),
+    }
+    medias[2]["seasonYear"] = None
+    transport = _fake_anilist_transport(medias)
+
+    async def fake_graphql(query, variables, **kwargs):
+        if "search" in variables:
+            return raw_page([medias[1], medias[2]])
+        return await transport(query, variables, **kwargs)
+
+    monkeypatch.setattr(anilist, "_graphql", fake_graphql)
+
+    page = asyncio.run(anilist.search_anilist("short show", "ANIME", per_page=8))
+    assert len(page["results"]) == 1
+    grouped = page["results"][0]
+    assert grouped["season_ids"] == [1, 2]
+    assert grouped["total_units"] == 24
+    assert [(part["format"], part["season_year"]) for part in grouped["seasons"]] == [
+        ("TV", 2023),
+        ("TV", 2024),
+    ]
+
+    created = client.post("/api/entries", json={"anilist_id": 2})
+    assert created.status_code == 201
+    entry = created.json()
+    assert entry["season_ids"] == [1, 2]
+    assert entry["total_units"] == 24
+
+
+def test_franchise_parts_in_same_year_order_by_start_date(client, monkeypatch):
+    medias = {
+        1: raw_media(
+            1,
+            "Show",
+            episodes=12,
+            year=2020,
+            related=[
+                ("SEQUEL", 20, "ANIME", "MOVIE"),
+                ("SEQUEL", 11, "ANIME", "MOVIE"),
+            ],
+        ),
+        20: raw_media(
+            20,
+            "Show Later Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2021,
+            start_date={"year": 2021, "month": 10, "day": 1},
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+        ),
+        11: raw_media(
+            11,
+            "Show Early Movie",
+            fmt="MOVIE",
+            episodes=1,
+            year=2021,
+            start_date={"year": 2021, "month": 1, "day": 1},
+            related=[("PREQUEL", 1, "ANIME", "TV")],
+        ),
+    }
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport(medias))
+
+    entry = client.post("/api/entries", json={"anilist_id": 1}).json()
+    assert [part["anilist_id"] for part in entry["seasons"]] == [1, 11, 20]
+
+
+def test_manga_catalog_checks_ongoing_chapters_on_forced_refresh(client, monkeypatch):
+    manga = raw_media(30, "Ongoing Series", media_type="MANGA", fmt="MANGA", status="RELEASING")
+    manga.update(chapters=50, idMal=300, externalLinks=[])
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport({30: manga}))
+    canonical = "299f205c-aa9f-45ed-ba0f-d1b39f8e6d3e"
+    calls = []
+
+    class CatalogClient:
+        async def get(self, url, **kwargs):
+            calls.append(url)
+            if url.endswith("/manga"):
+                payload = [
+                    {
+                        "id": canonical,
+                        "attributes": {"title": {"en": "Ongoing Series"}, "links": {"mal": "300"}},
+                    }
+                ]
+            else:
+                assert url.endswith(f"/manga/{canonical}/feed")
+                payload = [{"attributes": {"chapter": "55"}}]
+            return httpx.Response(200, json={"data": payload}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(anilist, "_http_client", CatalogClient)
+    created = client.post("/api/entries", json={"anilist_id": 30}).json()
+    assert created["latest_aired_unit"] == 50
+    assert calls == []
+
+    refreshed = client.post("/api/sync/anilist")
+    assert refreshed.status_code == 200
+    assert entries.get_entry(created["id"])["latest_aired_unit"] == 55
+    assert any(url.endswith("/manga") for url in calls)
+
+
+def test_manga_catalog_uses_native_title_fallback(client, monkeypatch):
+    manga = raw_media(
+        31,
+        "Romaji Name",
+        media_type="MANGA",
+        fmt="MANGA",
+        status="RELEASING",
+        english="English Name",
+    )
+    manga["title"]["native"] = "Native Name"
+    manga.update(chapters=None, idMal=310, externalLinks=[])
+    monkeypatch.setattr(anilist, "_graphql", _fake_anilist_transport({31: manga}))
+    canonical = "09a1c2a8-acde-432d-808b-eadf6afbf604"
+    search_titles = []
+
+    class CatalogClient:
+        async def get(self, url, **kwargs):
+            if url.endswith("/manga"):
+                title = kwargs["params"]["title"]
+                search_titles.append(title)
+                payload = (
+                    [
+                        {
+                            "id": canonical,
+                            "attributes": {"title": {"en": "Native Name"}, "links": {"mal": "310"}},
+                        }
+                    ]
+                    if title == "Native Name"
+                    else []
+                )
+            else:
+                payload = [{"attributes": {"chapter": "12"}}]
+            return httpx.Response(200, json={"data": payload}, request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(anilist, "_http_client", CatalogClient)
+    created = client.post("/api/entries", json={"anilist_id": 31}).json()
+    assert created["latest_aired_unit"] == 12
+    assert search_titles == ["Romaji Name", "English Name", "Native Name"]
+
+
+def test_webtoon_mobile_viewer_links_and_season_subjects():
+    assert manga_releases.publisher_page(
+        {"externalLinks": [{"url": "https://m.webtoons.com/en/fantasy/title/viewer?title_no=77&episode_no=1"}]}
+    ) == ("WEBTOON (English)", "https://www.webtoons.com/en/fantasy/title/list?title_no=77")
+    markup = (
+        '<li data-episode-no="13"><span class="subj"><span>Season 2 Episode 12</span></span>'
+        '<span class="date">Jan 1, 2020</span></li>'
+        '<li data-episode-no="11"><span class="subj"><span>＃１１</span></span>'
+        '<span class="date">Jan 1, 2020</span></li>'
+    )
+    assert manga_releases.parse_chapter_listing("WEBTOON (English)", markup) == (12, None, None)

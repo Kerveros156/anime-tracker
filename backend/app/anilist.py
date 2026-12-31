@@ -410,7 +410,7 @@ def normalize_media(raw: dict) -> dict[str, Any]:
         "genres": genres,
         "average_score": raw.get("averageScore"),
         "popularity": raw.get("popularity"),
-        "season_year": raw.get("seasonYear"),
+        "season_year": _positive_int(raw.get("seasonYear")) or start_date.get("year"),
         "description": _clean_description(raw.get("description")),
     }
 
@@ -439,10 +439,10 @@ def _normalize_page(page: dict) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-# TV and streaming seasons, continuation films and main-story specials can
-# share a franchise through PREQUEL/SEQUEL links. OVAs stay separate even
-# when AniList links them as prequels or sequels.
-GROUPABLE_FORMATS = {"TV", "ONA", "MOVIE", "SPECIAL"}
+# TV, short-TV and streaming seasons, continuation films and main-story
+# specials can share a franchise through PREQUEL/SEQUEL links. OVAs stay
+# separate even when AniList links them as prequels or sequels.
+GROUPABLE_FORMATS = {"TV", "TV_SHORT", "ONA", "MOVIE", "SPECIAL"}
 
 
 def _is_groupable_anime(raw: dict[str, Any]) -> bool:
@@ -585,8 +585,11 @@ async def _expand_tv_season_graph(
 
 
 def _season_year(raw_media: dict[int, dict[str, Any]], mid: int) -> int:
-    year = (raw_media.get(mid) or {}).get("seasonYear")
-    return year if isinstance(year, int) else 9999
+    raw = raw_media.get(mid) or {}
+    year = _positive_int(raw.get("seasonYear"))
+    if year is None:
+        year = _clean_start_date(raw.get("startDate")).get("year")
+    return year if year else 9999
 
 
 def _preferred_version(raw_media: dict[int, dict[str, Any]], member_ids: set[int]) -> int:
@@ -620,10 +623,16 @@ def _order_franchise(
     members: set[int],
     prequels: dict[int, set[int]],
 ) -> list[int]:
-    """Topologically order franchise parts, breaking ties by year then id."""
+    """Topologically order franchise parts, breaking ties by start date then id."""
 
-    def sort_key(mid: int) -> tuple[int, int]:
-        return (_season_year(raw_media, mid), mid)
+    def sort_key(mid: int) -> tuple[int, int, int, int]:
+        start = _clean_start_date((raw_media.get(mid) or {}).get("startDate"))
+        return (
+            _season_year(raw_media, mid),
+            start.get("month") or 12,
+            start.get("day") or 31,
+            mid,
+        )
 
     previous = {
         mid: {prev for prev in prequels.get(mid, ()) if prev in members and prev != mid}
@@ -1284,8 +1293,11 @@ def normalize_media_type(media_type: str | None) -> str | None:
 
 
 async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) -> None:
-    if media["media_type"] != "MANGA" or (media["status"] == "FINISHED" and media["total_units"]):
+    if media["media_type"] != "MANGA" or (
+        media["status"] in ("FINISHED", "CANCELLED") and media["total_units"]
+    ):
         return
+    publisher_has_latest = False
     publisher = manga_releases.publisher_page(raw)
     if publisher is not None:
         provider, url = publisher
@@ -1306,6 +1318,7 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
         if isinstance(cached, dict):
             if cached.get("latest") is not None:
                 media["latest_aired_unit"] = cached["latest"]
+                publisher_has_latest = True
             media["next_release"] = {
                 "kind": "chapter", "label": "Next chapter",
                 "date": cached.get("date"), "date_precision": "day" if cached.get("date") else None,
@@ -1314,7 +1327,11 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
                 "listed_releases": cached.get("listed_releases"),
             }
 
-    if media["latest_aired_unit"] is not None or (media.get("next_release") or {}).get("date"):
+    if (
+        publisher_has_latest
+        or (media.get("next_release") or {}).get("date")
+        or (media["latest_aired_unit"] is not None and not force_refresh)
+    ):
         return
     cache_key = f"manga-catalog:v1:{media['anilist_id']}"
     catalog, fresh = _cache_get(cache_key)
@@ -1326,7 +1343,9 @@ async def _enrich_manga_release(media: dict, raw: dict, *, force_refresh: bool) 
         except (httpx.HTTPError, ValueError):
             pass
     if isinstance(catalog, dict) and catalog:
-        media["latest_aired_unit"] = catalog["latest"]
+        current = media.get("latest_aired_unit")
+        if not isinstance(current, int) or catalog["latest"] > current:
+            media["latest_aired_unit"] = catalog["latest"]
         media["next_release"] = {
             "kind": "chapter", "label": "Next chapter",
             "provider": "MangaDex catalog", "provider_url": catalog["url"],

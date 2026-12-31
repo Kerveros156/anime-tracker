@@ -13,10 +13,10 @@ Check for app updates under **Settings → Updates**. Your saved data stays in p
 ## Using the app
 
 - **My List** lets you add titles from AniList or enter them manually. Drag rows to reorder them or click a rank to enter a number. Anime use English titles when available.
-- **Status** shows titles you’re watching or reading and lets you update progress. Linked seasons, story-continuation movies, and main-story specials share one checklist. OVAs stay separate.
+- **Status** shows titles you’re watching or reading and lets you update progress. Linked seasons (including short TV), story-continuation movies, and main-story specials share one checklist. OVAs stay separate.
 - **Home** lets you ask about your list or update it through local AI chat. **Recommendations** suggests titles from AniList based on your rankings and notes.
 
-For ongoing manga, Tracker checks linked publisher listings and falls back to MangaDex chapter metadata for verified catalog matches. Dates appear when a publisher supplies them. **Settings → Refresh AniList Data** updates saved titles.
+For ongoing manga, Tracker checks linked publisher listings and falls back to MangaDex chapter metadata for verified catalog matches. Dates appear when a publisher supplies them. **Settings → Refresh AniList Data** updates saved titles and rechecks ongoing manga chapter counts.
 
 ### Romance rankings
 
