@@ -494,29 +494,213 @@ def _cached_media(entry: dict[str, Any]) -> dict[str, Any]:
         return {}
 
 
+def _collect_aliases(values: list[Any], media: dict[str, Any]) -> list[str]:
+    raw = [str(value or "") for value in values]
+    title_obj = media.get("title") if isinstance(media.get("title"), dict) else {}
+    for key in ("romaji", "english", "native", "userPreferred"):
+        value = title_obj.get(key)
+        if value:
+            raw.append(str(value))
+    synonyms = media.get("synonyms")
+    if isinstance(synonyms, list):
+        raw.extend(str(item) for item in synonyms if item)
+    result: list[str] = []
+    seen: set[str] = set()
+    for value in raw:
+        normalized = _normalize_title(value)
+        if normalized and normalized not in seen:
+            seen.add(normalized)
+            result.append(normalized)
+    return result
+
+
 def _entry_aliases(entry: dict[str, Any]) -> list[str]:
     values: list[str] = [str(entry.get("title") or "")]
     for season in entry.get("seasons") or []:
         title = str(season.get("title") or "").strip()
         if title and not re.fullmatch(r"season\s+\d+", title, re.I):
             values.append(title)
-    media = _cached_media(entry)
-    title_obj = media.get("title") if isinstance(media.get("title"), dict) else {}
-    for key in ("romaji", "english", "native", "userPreferred"):
-        value = title_obj.get(key)
-        if value:
-            values.append(str(value))
-    synonyms = media.get("synonyms")
-    if isinstance(synonyms, list):
-        values.extend(str(item) for item in synonyms if item)
-    result: list[str] = []
-    seen: set[str] = set()
-    for value in values:
-        normalized = _normalize_title(value)
-        if normalized and normalized not in seen:
-            seen.add(normalized)
-            result.append(normalized)
-    return result
+    return _collect_aliases(values, _cached_media(entry))
+
+
+def _season_aliases(season: dict[str, Any]) -> list[str]:
+    media = _cached_media({"anilist_id": season.get("anilist_id")})
+    return _collect_aliases([season.get("title")], media)
+
+
+def _season_rows(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Ordered season checklist rows with cumulative unit offsets.
+
+    Grouped entries store progress as a cumulative count across seasons (and
+    movies).  A site series page represents one season, so searches and
+    episode numbers must be translated between the cumulative entry scale and
+    the season-local scale.
+    """
+
+    seasons = entry.get("seasons") or []
+    if len(seasons) < 2:
+        return []
+    rows: list[dict[str, Any]] = []
+    offset = 0
+    for index, season in enumerate(seasons):
+        episodes = season.get("episodes")
+        if not isinstance(episodes, int) or episodes <= 0:
+            latest = season.get("latest_aired_unit")
+            if isinstance(latest, int) and latest > 0:
+                episodes = latest
+            else:
+                return []
+        title = str(season.get("title") or "").strip() or f"Season {index + 1}"
+        rows.append(
+            {
+                "index": index,
+                "offset": offset,
+                "episodes": int(episodes),
+                "title": title,
+                "year": season.get("season_year") if isinstance(season.get("season_year"), int) else None,
+                "format": season.get("format"),
+                "progress": int(season.get("progress") or 0),
+                "aliases": _season_aliases(season),
+            }
+        )
+        offset += int(episodes)
+    return rows
+
+
+def _season_row_for_target(rows: list[dict[str, Any]], target: int) -> dict[str, Any] | None:
+    if not rows:
+        return None
+    for row in rows:
+        if row["offset"] < target <= row["offset"] + row["episodes"]:
+            return row
+    return rows[-1] if target > rows[-1]["offset"] + rows[-1]["episodes"] else rows[0]
+
+
+def _match_season_row(rows: list[dict[str, Any]], title: Any) -> dict[str, Any] | None:
+    normalized = _normalize_title(title)
+    if not normalized or not rows:
+        return None
+    best: dict[str, Any] | None = None
+    best_score = 0.0
+    for row in rows:
+        score = 0.0
+        for alias in row.get("aliases") or []:
+            if not alias:
+                continue
+            if normalized == alias:
+                score = 1.0
+                break
+            if len(alias) >= 4 and (alias in normalized or normalized in alias):
+                coverage = min(len(alias), len(normalized)) / max(len(alias), len(normalized), 1)
+                score = max(score, 0.86 + 0.08 * coverage)
+            else:
+                score = max(
+                    score,
+                    difflib.SequenceMatcher(None, alias, normalized).ratio() * 0.9,
+                )
+        if score > best_score:
+            best_score = score
+            best = row
+    return best if best_score >= 0.88 else None
+
+
+def _apply_target_season(session: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    if not rows or session.get("source") != ANIME_SOURCE:
+        session["season_rows"] = []
+        session["focus_season"] = None
+        session["season"] = None
+        session["season_offset"] = 0
+        return
+    target = int(session.get("global_target") or session.get("target_unit") or 1)
+    row = _season_row_for_target(rows, target)
+    session["season_rows"] = rows
+    session["focus_season"] = row
+    session["season"] = row
+    session["season_offset"] = int(row["offset"]) if row else 0
+    if row is not None:
+        session["target_unit"] = max(1, min(int(row["episodes"]), target - int(row["offset"])))
+        session["search_query"] = row["title"]
+        session["focus_aliases"] = list(row.get("aliases") or [_normalize_title(row["title"])])
+        session["focus_title"] = row["title"]
+        session["focus_year"] = row.get("year")
+        session["focus_units"] = int(row["episodes"])
+    else:
+        session["search_query"] = session["entry_title"]
+
+
+def _configure_caught_up(session: dict[str, Any], rows: list[dict[str, Any]]) -> None:
+    """Entry has no next unit (all seasons complete).
+
+    Keep all season rows available so a rewatch maps back to the cumulative
+    episode number, but search for the entry's own title instead of the last
+    season/movie title and never auto-open a "next" episode.
+    """
+
+    session["caught_up"] = True
+    session["season_rows"] = rows
+    session["focus_season"] = None
+    session["season"] = None
+    session["season_offset"] = 0
+    session["search_query"] = session["entry_title"]
+    session["focus_aliases"] = list(session.get("aliases") or [_normalize_title(session["entry_title"])])
+    session["focus_title"] = session["entry_title"]
+    session["focus_year"] = session.get("entry_year")
+    session["focus_units"] = session.get("total_units")
+    total = session.get("total_units")
+    session["target_unit"] = max(1, int(total)) if isinstance(total, int) and total > 0 else 1
+
+
+def _bind_season_to_link(session: dict[str, Any], link: dict[str, Any] | None) -> None:
+    rows = session.get("season_rows") or []
+    if not rows or session.get("source") != ANIME_SOURCE:
+        session["season"] = None
+        session["season_offset"] = 0
+        return
+    if session.get("caught_up"):
+        active = None
+        if link and link.get("series_title"):
+            active = _match_season_row(rows, link.get("series_title"))
+        if active is None:
+            session["season"] = None
+            session["season_offset"] = 0
+            session["target_unit"] = 1
+            return
+        session["season"] = active
+        session["season_offset"] = int(active["offset"])
+        local = int(active.get("progress") or 0)
+        if local <= 0:
+            local = int(active.get("episodes") or 1)
+        session["target_unit"] = max(1, min(int(active["episodes"]), local))
+        return
+    target = int(session.get("global_target") or session.get("target_unit") or 1)
+    target_row = session.get("focus_season") or _season_row_for_target(rows, target)
+    active = None
+    if link and link.get("series_title"):
+        active = _match_season_row(rows, link.get("series_title"))
+    if active is None:
+        active = target_row
+    if active is None:
+        return
+    session["season"] = active
+    session["season_offset"] = int(active["offset"])
+    if target_row is not None and active["index"] == target_row["index"]:
+        local = target - int(active["offset"])
+    elif int(active.get("progress") or 0) < int(active.get("episodes") or 0):
+        local = int(active.get("progress") or 0) + 1
+    else:
+        local = 1
+    session["target_unit"] = max(1, min(int(active["episodes"]), local))
+
+
+def _next_season_row(session: dict[str, Any]) -> dict[str, Any] | None:
+    rows = session.get("season_rows") or []
+    season = session.get("season")
+    if not rows or not isinstance(season, dict):
+        return None
+    for row in rows:
+        if int(row["index"]) == int(season["index"]) + 1:
+            return row
+    return None
 
 
 def _entry_year(entry: dict[str, Any]) -> int | None:
@@ -542,14 +726,21 @@ def _parse_year_from_context(context: str) -> int | None:
 # ---------------------------------------------------------------------------
 
 
-def _search_url_for(source: str, title: str) -> str:
+def _search_url_for(source: str, title: str, fallback_title: str | None = None) -> str:
     if source == MANGA_SOURCE:
         return f"https://weebcentral.com/search?text={quote(title)}"
-    return f"https://animepahe.pw/?at_query={quote(title)}"
+    url = f"https://animepahe.pw/?at_query={quote(title)}"
+    if fallback_title and str(fallback_title).strip() and str(fallback_title).strip() != str(title).strip():
+        url += f"&at_fallback={quote(str(fallback_title).strip())}"
+    return url
 
 
 def _search_url(session: dict[str, Any]) -> str:
-    return _search_url_for(session["source"], session["entry_title"])
+    return _search_url_for(
+        session["source"],
+        session.get("search_query") or session["entry_title"],
+        session.get("entry_title"),
+    )
 
 
 def _series_navigate_url(session: dict[str, Any], link: dict[str, Any]) -> str:
@@ -634,6 +825,12 @@ def _session_summary(session: dict[str, Any] | None) -> dict[str, Any] | None:
         "phase": session.get("phase"),
         "phase_text": session.get("phase_text"),
         "target_unit": session.get("target_unit"),
+        "caught_up": bool(session.get("caught_up")),
+        "season_title": (
+            session["season"].get("title")
+            if isinstance(session.get("season"), dict)
+            else None
+        ),
         "current_unit": current.get("number") if current else None,
         "current_label": current.get("label") if current else None,
         "progress": session.get("progress"),
@@ -829,10 +1026,8 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         link = None
     progress = int(entry.get("progress") or 0)
     total = entry.get("total_units")
-    if isinstance(total, int) and total > 0 and progress >= total:
-        target = total
-    else:
-        target = progress + 1
+    caught_up = bool(isinstance(total, int) and total > 0 and progress >= total)
+    target = progress if caught_up else progress + 1
     target = max(1, target)
 
     session_id = uuid.uuid4().hex
@@ -848,6 +1043,7 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         "total_units": total,
         "entry_status": entry.get("status"),
         "target_unit": target,
+        "global_target": target,
         "link": link,
         "phase": "starting",
         "phase_text": "Opening the managed browser…",
@@ -870,8 +1066,39 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         "challenge_notified": False,
         "links_prompted": None,
         "revision": 0,
+        "season_rows": [],
+        "focus_season": None,
+        "focus_aliases": list(_entry_aliases(entry)),
+        "focus_title": entry["title"],
+        "focus_year": _entry_year_for_session(entry),
+        "focus_units": total,
+        "search_query": entry["title"],
+        "season": None,
+        "season_offset": 0,
+        "caught_up": caught_up,
+        "caught_up_prompted": None,
     }
-    initial_url = _series_navigate_url(session, link) if link else _search_url_for(source, entry["title"])
+    rows = _season_rows(entry)
+    if caught_up:
+        _configure_caught_up(session, rows)
+    else:
+        _apply_target_season(session, rows)
+        if link is not None and rows and source == ANIME_SOURCE:
+            # When the entry has moved on to a later season, the saved series link
+            # belongs to an earlier (finished) season.  Search for the new season
+            # instead of reopening the old one; the link is replaced once the user
+            # confirms the match.
+            matched = _match_season_row(rows, link.get("series_title"))
+            target_row = session.get("focus_season")
+            if (
+                matched is not None
+                and target_row is not None
+                and int(matched["index"]) < int(target_row["index"])
+            ):
+                link = None
+    session["link"] = link
+    _bind_season_to_link(session, link)
+    initial_url = _series_navigate_url(session, link) if link else _search_url(session)
     _queue_navigate(session, initial_url)
     with _LOCK:
         globals()["_SESSION"] = session
@@ -943,7 +1170,11 @@ def _annotate_candidate(source: str, raw: dict[str, Any]) -> dict[str, Any] | No
 
 
 def _score_candidate(session: dict[str, Any], candidate: dict[str, Any]) -> tuple[float, str]:
-    aliases = session.get("aliases") or [_normalize_title(session.get("entry_title"))]
+    aliases = (
+        session.get("focus_aliases")
+        or session.get("aliases")
+        or [_normalize_title(session.get("entry_title"))]
+    )
     cand_norm = _normalize_title(candidate.get("title"))
     if not cand_norm:
         return 0.0, "empty title"
@@ -968,19 +1199,26 @@ def _score_candidate(session: dict[str, Any], candidate: dict[str, Any]) -> tupl
         notes.append("similar title")
 
     cand_year = candidate.get("year")
-    entry_year = session.get("entry_year")
+    focus_year = session.get("focus_year")
+    if focus_year is None:
+        focus_year = session.get("entry_year")
     if isinstance(cand_year, str) and cand_year.isdigit():
         cand_year = int(cand_year)
-    if isinstance(cand_year, int) and isinstance(entry_year, int):
-        if cand_year == entry_year:
+    if isinstance(cand_year, int) and cand_year > 1900 and isinstance(focus_year, int):
+        if cand_year == focus_year:
             score += 0.05
             notes.append("year matches")
-        elif abs(cand_year - entry_year) > 1:
-            score -= 0.08
-            notes.append(f"year differs ({cand_year} vs {entry_year})")
+        elif abs(cand_year - focus_year) > 1:
+            score -= 0.1
+            notes.append(f"year differs ({cand_year} vs {focus_year})")
+    elif isinstance(focus_year, int) and isinstance(cand_year, int) and cand_year <= 1900:
+        score -= 0.08
+        notes.append("year unknown")
 
     cand_units = candidate.get("units")
-    total = session.get("total_units")
+    total = session.get("focus_units")
+    if total is None:
+        total = session.get("total_units")
     if isinstance(cand_units, int) and isinstance(total, int) and total > 0:
         if cand_units == total:
             score += 0.04
@@ -1024,6 +1262,8 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
     source = session["source"]
     info = _source_info(source)
     top = ranked[0]
+    focus_title = str(session.get("focus_title") or session.get("entry_title") or "")
+    title_differs = bool(focus_title and focus_title != session.get("entry_title"))
     meta_bits = []
     if top.get("year"):
         meta_bits.append(str(top["year"]))
@@ -1036,7 +1276,15 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
         body = f"Found on {info['label']}: {top['title']}"
         if meta:
             body += f" ({meta})"
-        body += f". Link it to “{session['entry_title']}” and open your next {info['unit_one']}?"
+        if session.get("caught_up"):
+            body += (
+                f". “{session['entry_title']}” is at {session.get('progress')}/{session.get('total_units') or '?'} "
+                f"(all caught up). Link it to open the series page and browse {info['unit_many']}?"
+            )
+        else:
+            if title_differs:
+                body += f". This is season “{focus_title}” for “{session['entry_title']}”"
+            body += f". Link it and open your next {info['unit_one']}?"
         return {
             "id": f"confirm:{top['url']}:{session['entry_id']}",
             "tone": "brand",
@@ -1062,11 +1310,26 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
             {"id": "choose_candidate", "value": index, "label": label, "primary": index == 0}
         )
     actions.append({"id": "browse_site", "label": "None of these — let me browse", "primary": False})
+    if session.get("caught_up"):
+        title = f"Which one is “{session['entry_title']}”?"
+        body = (
+            f"“{session['entry_title']}” is at {session.get('progress')}/{session.get('total_units') or '?'} (all caught up). "
+            f"Pick the matching {info['label']} series once to browse or rewatch — it will be remembered."
+        )
+    elif title_differs:
+        title = f"Which one is “{focus_title}”?"
+        body = (
+            f"Next for “{session['entry_title']}” is season “{focus_title}”. "
+            f"Pick the matching {info['label']} series once — it will be remembered."
+        )
+    else:
+        title = f"Which one is “{session['entry_title']}”?"
+        body = f"These matches came from {info['label']}. Pick the right series once — it will be remembered."
     return {
         "id": f"choose:{session['search_signature']}:{session['entry_id']}",
         "tone": "brand",
-        "title": f"Which one is “{session['entry_title']}”?",
-        "body": f"These matches came from {info['label']}. Pick the right series once — it will be remembered.",
+        "title": title,
+        "body": body,
         "actions": actions,
     }
 
@@ -1078,13 +1341,25 @@ def _candidate_overlay(session: dict[str, Any], ranked: list[dict[str, Any]]) ->
 
 def _unit_label(session: dict[str, Any], number: int | float | None, fallback: str | None = None) -> str:
     info = _source_info(session["source"])
+    base = ""
     if fallback and str(fallback).strip():
         label = str(fallback).strip()
         if re.search(r"(chapter|episode|ch\.?|ep\.?|#)\s*\d", label, re.I):
-            return label
-    if number is not None:
-        return f"{info['unit_word']} {number:g}" if isinstance(number, float) and not number.is_integer() else f"{info['unit_word']} {int(number)}"
-    return info["unit_word"]
+            base = label
+    if not base and number is not None:
+        base = (
+            f"{info['unit_word']} {number:g}"
+            if isinstance(number, float) and not number.is_integer()
+            else f"{info['unit_word']} {int(number)}"
+        )
+    if not base:
+        base = info["unit_word"]
+    season = session.get("season")
+    if isinstance(season, dict) and session.get("season_rows"):
+        title = str(season.get("title") or "").strip()
+        if title:
+            return f"{base} · {title}"
+    return base
 
 
 def _apply_progress(
@@ -1336,6 +1611,42 @@ def _handle_action(session: dict[str, Any], action: str, value: Any) -> None:
     if action == "next_unit":
         _go_to_next_unit(session, value)
         return
+    if action == "next_season":
+        _start_next_season(session)
+        return
+
+
+def _start_next_season(session: dict[str, Any]) -> None:
+    rows = session.get("season_rows") or []
+    target = int(session.get("progress") or 0) + 1
+    row = _season_row_for_target(rows, target)
+    if row is None:
+        return
+    session["global_target"] = target
+    session["focus_season"] = row
+    session["focus_aliases"] = list(row.get("aliases") or [_normalize_title(row["title"])])
+    session["focus_title"] = row["title"]
+    session["focus_year"] = row.get("year")
+    session["focus_units"] = int(row["episodes"])
+    session["search_query"] = row["title"]
+    session["target_unit"] = max(1, min(int(row["episodes"]), target - int(row["offset"])))
+    session["season"] = row
+    session["season_offset"] = int(row["offset"])
+    session["link"] = None
+    session["page_series"] = None
+    session["page_unit"] = None
+    session["units"] = []
+    session["unit_resolved_for"] = None
+    session["current_unit"] = None
+    session["candidates"] = []
+    session["search_signature"] = None
+    session["search_dismissed_signature"] = None
+    session["links_prompted"] = None
+    session["phase"] = "searching"
+    session["phase_text"] = f"Searching {_source_info(session['source'])['label']} for “{row['title']}”…"
+    session["revision"] = int(session.get("revision") or 0) + 1
+    _set_overlay(session, None)
+    _queue_navigate(session, _search_url(session))
 
 
 def _link_from_candidate(session: dict[str, Any], candidate: dict[str, Any]) -> None:
@@ -1374,15 +1685,25 @@ def _link_series(
     session["page_series"] = None
     session["search_signature"] = None
     session["search_dismissed_signature"] = None
+    _bind_season_to_link(session, link)
     session["revision"] = int(session.get("revision") or 0) + 1
     session["phase"] = "resolving"
-    session["phase_text"] = f"Linked to {link.get('series_title') or link['series_url']}. Finding your next unit…"
-    _show_toast(
-        session,
-        f"Linked to “{link.get('series_title') or session['entry_title']}”",
-        f"Saved for “{session['entry_title']}”. Resuming your next {_source_info(session['source'])['unit_one']}.",
-        2600,
-    )
+    if session.get("caught_up"):
+        session["phase_text"] = f"Linked to {link.get('series_title') or link['series_url']}. Opening the series page…"
+        _show_toast(
+            session,
+            f"Linked to “{link.get('series_title') or session['entry_title']}”",
+            f"Saved for “{session['entry_title']}”. Opening the series page to browse or rewatch.",
+            2600,
+        )
+    else:
+        session["phase_text"] = f"Linked to {link.get('series_title') or link['series_url']}. Finding your next unit…"
+        _show_toast(
+            session,
+            f"Linked to “{link.get('series_title') or session['entry_title']}”",
+            f"Saved for “{session['entry_title']}”. Resuming your next {_source_info(session['source'])['unit_one']}.",
+            2600,
+        )
     if navigate_series:
         _queue_navigate(session, _series_navigate_url(session, link))
 
@@ -1478,6 +1799,7 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
                     session["phase_text"] = "Pick the right series from the matches."
             else:
                 error = bool(facts.get("searchError"))
+                query_label = str(session.get("focus_title") or session.get("entry_title") or "")
                 _set_overlay(
                     session,
                     {
@@ -1485,7 +1807,8 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
                         "tone": "warn",
                         "title": "No matches found automatically" if not error else "Search needs one more step",
                         "body": (
-                            f"Use the {info['label']} search box in this window and open the right series page. "
+                            f"Couldn't find “{query_label}” through the {info['label']} search. "
+                            f"Use the search box in this window (it is filled in for you) and open the right series page. "
                             "Anime Tracker will ask before linking it."
                         ),
                         "actions": [{"id": "dismiss", "label": "Got it", "primary": True}],
@@ -1497,7 +1820,9 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
 
     # Still waiting for the adapter (page loading, challenge passed, fetch in flight).
     session["phase"] = "searching"
-    session["phase_text"] = f"Searching {info['label']} for “{session['entry_title']}”…"
+    session["phase_text"] = (
+        f"Searching {info['label']} for “{session.get('focus_title') or session['entry_title']}”…"
+    )
 
 
 def _process_linked(
@@ -1562,15 +1887,42 @@ def _process_linked(
             session["phase"] = "linked"
             session["phase_text"] = f"Opened the series page for “{session['entry_title']}”."
             return
+        if session.get("caught_up"):
+            if session.get("caught_up_prompted") != link_key:
+                session["caught_up_prompted"] = link_key
+                series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "")
+                season = session.get("season")
+                season_title = str(season.get("title") or "") if isinstance(season, dict) else ""
+                where = f" on “{series_title}”" if series_title else ""
+                season_note = f" This page is for “{season_title}”." if season_title and season_title != series_title else ""
+                _set_overlay(
+                    session,
+                    {
+                        "id": f"caught-up:{session['entry_id']}:{link_key}",
+                        "tone": "success",
+                        "title": "You're all caught up",
+                        "body": (
+                            f"“{session['entry_title']}” is at {session.get('progress')}/{session.get('total_units') or '?'}."
+                            f"{season_note} Browse {info['unit_many']}{where} to rewatch or read; "
+                            "your progress is already complete."
+                        ),
+                        "actions": [{"id": "dismiss", "label": "Browse episodes", "primary": True}],
+                    },
+                )
+            session["phase"] = "linked"
+            session["phase_text"] = "All caught up — browse episodes or rewatch."
+            return
         target = int(session.get("target_unit") or 1)
         unit = _pick_target_unit(units, target)
-        if unit is None:
+        if not unit:
+            season = session.get("season")
+            season_note = f" ({season['title']})" if isinstance(season, dict) else ""
             _set_overlay(
                 session,
                 {
                     "id": f"unit-missing:{link_key}:{target}:{len(units)}:{units[0]['url']}",
                     "tone": "warn",
-                    "title": f"Couldn't find {info['unit_word']} {target} automatically",
+                    "title": f"Couldn't find {info['unit_word']} {target} automatically{season_note}",
                     "body": (
                         f"Opened the series page for “{session['entry_title']}”. Pick the {info['unit_one']} "
                         "there; tracking still updates from the page you open."
@@ -1639,6 +1991,7 @@ def _process_unit_page(
         session["phase"] = "linked"
         session["phase_text"] = f"On a {info['unit_one']} page, but the {info['unit_one']} number wasn't detected."
         return
+    global_number = number + int(session.get("season_offset") or 0)
     label = _unit_label(session, number, page_unit.get("label"))
     now = time.monotonic()
     current = session.get("current_unit")
@@ -1655,13 +2008,14 @@ def _process_unit_page(
         ):
             _apply_progress(
                 session,
-                int(current["number"]),
+                int(current.get("global_number") or current["number"]),
                 current["label"],
                 reason="moved to next episode",
             )
             current["completed"] = True
         session["current_unit"] = {
             "number": number,
+            "global_number": global_number,
             "label": label,
             "url": href,
             "first_seen": now,
@@ -1686,7 +2040,7 @@ def _process_unit_page(
             and visible
             and now - float(current.get("first_seen") or now) >= MANGA_LOOSE_DWELL_SECONDS
         ):
-            _apply_progress(session, number, label, reason="opened")
+            _apply_progress(session, global_number, label, reason="opened")
             current["completed"] = True
             next_unit = _pick_target_unit(session.get("units") or [], number + 1)
             if next_unit is not None:
@@ -1739,9 +2093,14 @@ def _process_unit_page(
                 reason = "finished" if ended else f"{int(round((position / duration) * 100))}% watched"
                 break
     if completed:
-        _apply_progress(session, number, label, reason=reason)
+        _apply_progress(session, global_number, label, reason=reason)
         current["completed"] = True
         next_unit = _pick_target_unit(session.get("units") or [], number + 1)
+        next_season = (
+            _next_season_row(session)
+            if next_unit is None and not session.get("caught_up")
+            else None
+        )
         if next_unit is not None:
             _set_overlay(
                 session,
@@ -1752,6 +2111,23 @@ def _process_unit_page(
                     "body": f"Saved “{session['entry_title']}” at {session.get('progress')}/{session.get('total_units') or '?'}. Continue when you're ready.",
                     "actions": [
                         {"id": "next_unit", "value": int(next_unit["number"]) if next_unit.get("number") is not None else number + 1, "label": f"Watch next: {next_unit['label']}", "primary": True},
+                        {"id": "dismiss", "label": "Stay here", "primary": False},
+                    ],
+                },
+            )
+        elif next_season is not None:
+            _set_overlay(
+                session,
+                {
+                    "id": f"next-season:{session['entry_id']}:{number}:{next_season['index']}",
+                    "tone": "success",
+                    "title": f"{label} watched",
+                    "body": (
+                        f"Saved “{session['entry_title']}” at {session.get('progress')}/{session.get('total_units') or '?'}. "
+                        f"Next season: “{next_season['title']}”."
+                    ),
+                    "actions": [
+                        {"id": "next_season", "label": f"Continue: {next_season['title']}", "primary": True},
                         {"id": "dismiss", "label": "Stay here", "primary": False},
                     ],
                 },

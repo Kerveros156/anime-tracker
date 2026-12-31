@@ -578,6 +578,224 @@ def test_anime_completion_marks_entry_completed(client, tracking_env):
     assert data["user_completed"] is True
 
 
+def set_entry_seasons(entry_id, seasons):
+    import os
+    import sqlite3
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute(
+            "UPDATE media_entries SET seasons = ? WHERE id = ?",
+            (json.dumps(seasons), int(entry_id)),
+        )
+
+
+def make_season(anilist_id, title, episodes, progress, *, format="TV", year=2020):
+    return {
+        "anilist_id": anilist_id,
+        "title": title,
+        "format": format,
+        "episodes": episodes,
+        "latest_aired_unit": episodes,
+        "season_year": year,
+        "status": "FINISHED",
+        "progress": progress,
+        "completed": progress >= episodes,
+    }
+
+
+def test_grouped_seasons_map_to_season_local_episode(client, tracking_env):
+    enable(client)
+    seasons = [
+        make_season(9001, "Rascal Does Not Dream of Bunny Girl Senpai", 13, 13, year=2018),
+        make_season(9002, "Rascal Does Not Dream of a Dreaming Girl", 1, 1, format="MOVIE", year=2019),
+        make_season(9003, "Rascal Does Not Dream of a Sister Venturing Out", 1, 1, format="MOVIE", year=2023),
+        make_season(9004, "Rascal Does Not Dream of a Knapsack Kid", 1, 1, format="MOVIE", year=2023),
+        make_season(9005, "Rascal Does Not Dream of Santa Claus", 13, 12, year=2025),
+        make_season(9006, "Rascal Does Not Dream of a Dear Friend", 1, 0, format="MOVIE", year=2026),
+    ]
+    entry = add_entry(
+        client,
+        "Rascal Does Not Dream of Bunny Girl Senpai",
+        "ANIME",
+        progress=28,
+        total_units=30,
+        status="FINISHED",
+    )
+    set_entry_seasons(entry["id"], seasons)
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["caught_up"] is False
+    assert session["season_title"] == "Rascal Does Not Dream of Santa Claus"
+    assert session["target_unit"] == 13
+    first = observe(client, session["id"])
+    assert "at_query=Rascal%20Does%20Not%20Dream%20of%20Santa%20Claus" in first["navigate"]["url"]
+    assert "at_fallback=Rascal%20Does%20Not%20Dream%20of%20Bunny%20Girl%20Senpai" in first["navigate"]["url"]
+
+    series_key = "c072fcf2-fee5-5028-083e-bc725e396ee9"
+    series_url = f"https://animepahe.pw/anime/{series_key}"
+    search_url = "https://animepahe.pw/?at_query=Rascal+Does+Not+Dream+of+Santa+Claus"
+    candidates = [
+        {
+            "url": "https://animepahe.pw/anime/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "title": "Rascal Does Not Dream of Bunny Girl Senpai",
+            "context": "Year: 2018 TV FINISHED",
+            "year": 2018,
+        },
+        {
+            "url": series_url,
+            "title": "Rascal Does Not Dream of Santa Claus",
+            "context": "Year: 2025 TV FINISHED",
+            "year": 2025,
+        },
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+    )
+    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert "Santa Claus" in result["overlay"]["body"]
+    assert "season" in result["overlay"]["body"].lower()
+
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["link"]["series_key"] == series_key
+    assert result["navigate"]["url"] == f"{series_url}#at-target=13"
+    assert result["session"]["target_unit"] == 13
+
+    episode_urls = [
+        f"https://animepahe.pw/play/{series_key}/eps{i:03d}" for i in range(1, 14)
+    ]
+    series_facts = {
+        "series": {
+            "key": series_key,
+            "url": series_url,
+            "title": "Rascal Does Not Dream of Santa Claus",
+        },
+        "unitsBusy": False,
+        "units": [
+            {"url": episode_urls[i - 1], "number": i, "label": f"Episode {i}"}
+            for i in range(1, 14)
+        ],
+    }
+    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    assert result["navigate"]["url"] == episode_urls[12]
+
+    episode_facts = {
+        "pageUnit": {
+            "number": 13,
+            "label": "Episode 13",
+            "seriesKey": series_key,
+            "seriesUrl": series_url,
+            "seriesTitle": "Rascal Does Not Dream of Santa Claus",
+        }
+    }
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            episode_urls[12],
+            episode_facts,
+            videos=[{"duration": 1400.0, "currentTime": 1400.0, "ended": True}],
+        ),
+    )
+    assert result["session"]["progress"] == 29
+    assert result["session"]["current_label"] == "Episode 13 · Rascal Does Not Dream of Santa Claus"
+    assert result["overlay"]["title"] == "Episode 13 · Rascal Does Not Dream of Santa Claus watched"
+    assert result["overlay"]["actions"][0]["id"] == "next_season"
+    assert "Dear Friend" in result["overlay"]["actions"][0]["label"]
+    data = client.get("/api/entries").json()[0]
+    assert data["progress"] == 29
+    season_progress = {item["title"]: item["progress"] for item in data["seasons"]}
+    assert season_progress["Rascal Does Not Dream of Santa Claus"] == 13
+    assert season_progress["Rascal Does Not Dream of a Dear Friend"] == 0
+
+
+def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, tracking_env):
+    enable(client)
+    seasons = [
+        make_season(9101, "Kimetsu no Yaiba", 26, 26, year=2019),
+        make_season(9102, "Kimetsu no Yaiba: Mugen Ressha-hen (TV)", 7, 7, year=2021),
+        make_season(9103, "Kimetsu no Yaiba: Yuukaku-hen", 11, 11, year=2022),
+        make_season(9104, "Kimetsu no Yaiba: Katanakaji no Sato-hen", 11, 11, year=2023),
+        make_season(9105, "Kimetsu no Yaiba: Hashira Geiko-hen", 8, 8, year=2024),
+        make_season(9106, "Kimetsu no Yaiba Movie", 1, 1, format="MOVIE", year=2025),
+    ]
+    entry = add_entry(
+        client,
+        "Demon Slayer: Kimetsu no Yaiba",
+        "ANIME",
+        progress=64,
+        total_units=64,
+        status="RELEASING",
+        latest_aired_unit=64,
+        user_completed=True,
+    )
+    set_entry_seasons(entry["id"], seasons)
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["caught_up"] is True
+    first = observe(client, session["id"])
+    assert "at_query=Demon%20Slayer" in first["navigate"]["url"]
+    assert "Movie" not in first["navigate"]["url"]
+
+    series_key = "11111111-2222-3333-4444-555555555555"
+    series_url = f"https://animepahe.pw/anime/{series_key}"
+    search_url = "https://animepahe.pw/?at_query=Demon+Slayer"
+    candidates = [
+        {
+            "url": series_url,
+            "title": "Demon Slayer: Kimetsu no Yaiba",
+            "context": "Year: 2019 TV FINISHED",
+            "year": 2019,
+        }
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+    )
+    assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
+    assert "all caught up" in result["overlay"]["body"]
+
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(search_url, {"searchDone": True, "searchCandidates": candidates}),
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["caught_up"] is True
+    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+
+    series_facts = {
+        "series": {
+            "key": series_key,
+            "url": series_url,
+            "title": "Demon Slayer: Kimetsu no Yaiba",
+        },
+        "unitsBusy": False,
+        "units": [
+            {"url": f"https://animepahe.pw/play/{series_key}/eps{i:03d}", "number": i, "label": f"Episode {i}"}
+            for i in range(1, 27)
+        ],
+    }
+    result = observe(client, session["id"], top_snapshot(series_url, series_facts))
+    assert result["overlay"]["title"] == "You're all caught up"
+    assert result["overlay"]["actions"][0]["id"] == "dismiss"
+    assert result["session"]["phase"] == "linked"
+    # No pending episode navigation was queued for an already-complete entry.
+    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert client.get("/api/entries").json()[0]["progress"] == 64
+
+
 def test_challenge_page_shows_help_overlay(client, tracking_env):
     enable(client)
     entry = add_entry(client, "One Piece", "ANIME", total_units=100)

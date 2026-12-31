@@ -7,6 +7,8 @@ tracker.db-shm
 *.sqlite3
 backups/
 exports/
+tracking/
+logs/
 
 # Python
 .venv/

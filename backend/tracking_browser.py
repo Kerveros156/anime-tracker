@@ -538,6 +538,17 @@ AGENT_JS_TEMPLATE = r"""
       return false;
     }
   };
+  const prefillSiteSearch = (query) => {
+    const input = findAnimeSearchInput();
+    if (!input || !query) return;
+    try {
+      if (!String(input.value || '').trim()) {
+        input.value = query;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    } catch (e) {}
+  };
 
   const refreshAnimepahe = () => {
     const path = location.pathname;
@@ -669,7 +680,8 @@ AGENT_JS_TEMPLATE = r"""
       const input = findAnimeSearchInput();
       if (input && input.value && input.value.trim()) query = input.value.trim();
     }
-    const key = 'search:' + query.toLowerCase();
+    const fallbackQuery = (params.get('at_fallback') || '').trim();
+    const key = 'search:' + query.toLowerCase() + '|' + fallbackQuery.toLowerCase();
     if (key !== pageKey) {
       pageKey = key;
       if (!query) {
@@ -682,7 +694,30 @@ AGENT_JS_TEMPLATE = r"""
         setFacts({ searchDone: true, searchCandidates: cands, searchError: !!err && !cands.length });
         snapshot();
       };
-      fetch(origin + '/api?m=search&q=' + encodeURIComponent(query), {
+      const parseCands = (data) => {
+        const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
+        const cands = [];
+        for (const item of items) {
+          // AnimePahe's site routes use the series `session` slug
+          // (a UUID); the numeric `id` is only an internal database key.
+          const id = item.session || item.slug || item.id || item.anime_id;
+          const title = cleanTitle(item.title || item.name || '');
+          if (!id || !title) continue;
+          const context = [
+            item.year ? 'Year: ' + item.year : '',
+            item.type || '',
+            item.status || '',
+          ].filter(Boolean).join(' ');
+          cands.push({
+            url: origin + '/anime/' + id,
+            title,
+            context: context || title,
+            year: item.year || undefined,
+          });
+        }
+        return cands;
+      };
+      const fetchCands = (q) => fetch(origin + '/api?m=search&q=' + encodeURIComponent(q), {
         credentials: 'include',
         headers: { 'Accept': 'application/json' },
       })
@@ -690,34 +725,38 @@ AGENT_JS_TEMPLATE = r"""
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
         })
-        .then((data) => {
-          const items = Array.isArray(data) ? data : (Array.isArray(data.data) ? data.data : []);
-          const cands = [];
-          for (const item of items) {
-            // AnimePahe's site routes use the series `session` slug
-            // (a UUID); the numeric `id` is only an internal database key.
-            const id = item.session || item.slug || item.id || item.anime_id;
-            const title = cleanTitle(item.title || item.name || '');
-            if (!id || !title) continue;
-            const context = [
-              item.year ? 'Year: ' + item.year : '',
-              item.type || '',
-              item.status || '',
-            ].filter(Boolean).join(' ');
-            cands.push({
-              url: origin + '/anime/' + id,
-              title,
-              context: context || title,
-              year: item.year || undefined,
-            });
-          }
+        .then(parseCands);
+      const siteSearchFallback = () => {
+        prefillSiteSearch(query);
+        if (trySiteSearch(query)) setTimeout(() => finish(scrapeAnimeSearchLinks(document), true), 2600);
+        else finish([], true);
+      };
+      prefillSiteSearch(query);
+      fetchCands(query)
+        .then((cands) => {
           if (cands.length) { finish(cands, false); return; }
-          if (trySiteSearch(query)) setTimeout(() => finish(scrapeAnimeSearchLinks(document), true), 2600);
-          else finish([], true);
+          if (fallbackQuery && fallbackQuery.toLowerCase() !== query.toLowerCase()) {
+            fetchCands(fallbackQuery)
+              .then((fallbackCands) => {
+                if (fallbackCands.length) finish(fallbackCands, false);
+                else siteSearchFallback();
+              })
+              .catch(siteSearchFallback);
+            return;
+          }
+          siteSearchFallback();
         })
         .catch(() => {
-          if (trySiteSearch(query)) setTimeout(() => finish(scrapeAnimeSearchLinks(document), true), 2600);
-          else finish([], true);
+          if (fallbackQuery && fallbackQuery.toLowerCase() !== query.toLowerCase()) {
+            fetchCands(fallbackQuery)
+              .then((fallbackCands) => {
+                if (fallbackCands.length) finish(fallbackCands, false);
+                else siteSearchFallback();
+              })
+              .catch(siteSearchFallback);
+            return;
+          }
+          siteSearchFallback();
         });
       return;
     }
