@@ -136,6 +136,26 @@ CREATE TABLE IF NOT EXISTS tracking_links (
     updated_at TEXT NOT NULL
 );
 
+-- Confirmed site series per season of a grouped entry.  Anime sites publish
+-- one series page per season, so remembering only the latest link would send
+-- earlier or later seasons to the wrong page.
+CREATE TABLE IF NOT EXISTS tracking_season_links (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry_id INTEGER NOT NULL REFERENCES media_entries(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    season_index INTEGER NOT NULL,
+    season_title TEXT,
+    series_key TEXT NOT NULL,
+    series_url TEXT NOT NULL,
+    series_title TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(entry_id, source, season_index)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tracking_season_links_entry
+    ON tracking_season_links (entry_id, source);
+
 CREATE TABLE IF NOT EXISTS tracking_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry_id INTEGER NOT NULL,

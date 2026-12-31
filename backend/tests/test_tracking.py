@@ -957,20 +957,29 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     opened = open_tracking(client, entry["id"])
     session = opened["active_session"]
     assert session["caught_up"] is True
+    assert session["season_title"] == "Kimetsu no Yaiba Movie"
     first = observe(client, session["id"])
-    assert "at_query=Demon%20Slayer" in first["navigate"]["url"]
-    assert "Movie" not in first["navigate"]["url"]
+    # Caught-up searches anchor on the final populated season/movie, not just
+    # the franchise title (which would open the first season on the site).
+    assert "at_query=Kimetsu%20no%20Yaiba%20Movie" in first["navigate"]["url"]
+    assert "at_fallback=Demon%20Slayer" in first["navigate"]["url"]
 
     series_key = "11111111-2222-3333-4444-555555555555"
     series_url = f"https://animepahe.pw/anime/{series_key}"
-    search_url = "https://animepahe.pw/?at_query=Demon+Slayer"
+    search_url = "https://animepahe.pw/?at_query=Kimetsu+no+Yaiba+Movie"
     candidates = [
         {
-            "url": series_url,
+            "url": "https://animepahe.pw/anime/00000000-0000-0000-0000-000000000000",
             "title": "Demon Slayer: Kimetsu no Yaiba",
             "context": "Year: 2019 TV FINISHED",
             "year": 2019,
-        }
+        },
+        {
+            "url": series_url,
+            "title": "Kimetsu no Yaiba Movie",
+            "context": "Year: 2025 MOVIE FINISHED",
+            "year": 2025,
+        },
     ]
     result = observe(
         client,
@@ -979,18 +988,17 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     )
     assert result["overlay"] is None
     assert result["session"]["linked"] is False
-    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
 
     series_facts = {
         "series": {
             "key": series_key,
             "url": series_url,
-            "title": "Demon Slayer: Kimetsu no Yaiba",
+            "title": "Kimetsu no Yaiba Movie",
         },
         "unitsBusy": False,
         "units": [
-            {"url": f"https://animepahe.pw/play/{series_key}/eps{i:03d}", "number": i, "label": f"Episode {i}"}
-            for i in range(1, 27)
+            {"url": f"https://animepahe.pw/play/{series_key}/eps001", "number": 1, "label": "Episode 1"},
         ],
     }
     series_snapshot = top_snapshot(series_url, series_facts)
@@ -1000,7 +1008,7 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     assert result["overlay"]["actions"][0]["id"] == "confirm_candidate"
     assert result["session"]["linked"] is False
     # No episode navigation was queued for an already-complete entry.
-    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
     assert client.get("/api/tracking/status").json()["links"] == []
 
     result = observe(
@@ -1013,9 +1021,493 @@ def test_completed_grouped_entry_opens_caught_up_without_invalid_target(client, 
     assert result["session"]["caught_up"] is True
     assert result["overlay"]["title"] == "You're all caught up"
     assert result["overlay"]["actions"][0]["id"] == "dismiss"
-    assert result["navigate"]["url"] == f"{series_url}#at-target=26"
+    assert result["navigate"]["url"] == f"{series_url}#at-target=1"
     assert result["session"]["phase"] == "linked"
     assert client.get("/api/entries").json()[0]["progress"] == 64
+
+
+def set_cached_media(anilist_id, media):
+    import os
+    import sqlite3
+    import time
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO anilist_cache (cache_key, payload, created_at, expires_at) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                f"media:v2:{int(anilist_id)}",
+                json.dumps({"Media": media}),
+                "2026-01-01T00:00:00Z",
+                time.time() + 3600,
+            ),
+        )
+
+
+def update_entry_progress_with_seasons(entry_id, progress, seasons):
+    import os
+    import sqlite3
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute(
+            "UPDATE media_entries SET progress = ?, seasons = ?, user_completed = ? WHERE id = ?",
+            (
+                int(progress),
+                json.dumps(seasons),
+                1 if progress >= sum(int(s["episodes"]) for s in seasons) else 0,
+                int(entry_id),
+            ),
+        )
+
+
+def test_exact_season_title_beats_longer_prefix_spinoffs_and_remembers_choice(
+    client, tracking_env
+):
+    enable(client)
+    seasons = [
+        make_season(9301, "Vinland Saga", 24, 24, year=2019),
+        make_season(9302, "Vinland Saga Season 2", 24, 3, year=2023),
+    ]
+    entry = add_entry(
+        client,
+        "Vinland Saga",
+        "ANIME",
+        progress=27,
+        total_units=48,
+        status="FINISHED",
+    )
+    set_entry_seasons(entry["id"], seasons)
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["season_title"] == "Vinland Saga Season 2"
+    assert session["target_unit"] == 4
+    first = observe(client, session["id"])
+    assert "at_query=Vinland%20Saga%20Season%202" in first["navigate"]["url"]
+
+    exact_key = "a82955c3-baf1-0b9e-fb86-723ba9de82aa"
+    exact_url = f"https://animepahe.pw/anime/{exact_key}"
+    candidates = [
+        {
+            "url": "https://animepahe.pw/anime/d9720b7a-90ca-17f1-2512-4207e3cf4d5d",
+            "title": "Vinland Saga",
+            "context": "Year: 2019 TV FINISHED",
+            "year": 2019,
+        },
+        {
+            "url": "https://animepahe.pw/anime/11111111-1111-1111-1111-111111111111",
+            "title": "Vinland Saga Season 2: Drowning in the Shadow",
+            "context": "Year: 2023 TV FINISHED",
+            "year": 2023,
+        },
+        {
+            "url": exact_url,
+            "title": "Vinland Saga Season 2",
+            "context": "Year: 2023 TV FINISHED",
+            "year": 2023,
+        },
+        {
+            "url": "https://animepahe.pw/anime/22222222-2222-2222-2222-222222222222",
+            "title": "Vinland Saga Season 2: Same Old Story",
+            "context": "Year: 2023 TV FINISHED",
+            "year": 2023,
+        },
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            first["navigate"]["url"],
+            {"searchDone": True, "searchCandidates": candidates},
+        ),
+    )
+    # Exact season match is confident despite same-year prefix spin-offs; it
+    # opens the right series first without showing a candidate picker.
+    assert result["overlay"] is None
+    assert result["session"]["phase"] == "resolving"
+    assert result["session"]["linked"] is False
+    assert result["navigate"]["url"] == f"{exact_url}#at-target=4"
+
+    unit_urls = [f"https://animepahe.pw/play/{exact_key}/eps{i:03d}" for i in range(1, 25)]
+    series_facts = {
+        "series": {"key": exact_key, "url": exact_url, "title": "Vinland Saga Season 2"},
+        "unitsBusy": False,
+        "units": [
+            {"url": unit_urls[i - 1], "number": i, "label": f"Episode {i}"}
+            for i in range(1, 25)
+        ],
+    }
+    series_snapshot = top_snapshot(exact_url, series_facts)
+    result = observe(client, session["id"], series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
+    assert "Vinland Saga Season 2" in result["overlay"]["body"]
+    assert result["navigate"]["url"] == unit_urls[3]
+    assert client.get("/api/tracking/status").json()["links"] == []
+
+    result = observe(
+        client,
+        session["id"],
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["link"]["series_key"] == exact_key
+    links = client.get("/api/tracking/status").json()["links"]
+    assert links[0]["series_key"] == exact_key
+    assert links[0]["season_index"] == 1
+
+    # Reopening the entry uses the remembered mapping directly.
+    reopened = open_tracking(client, entry["id"])
+    assert reopened["active_session"]["linked"] is True
+    assert reopened["active_session"]["link"]["series_key"] == exact_key
+    again = observe(client, reopened["active_session"]["id"])
+    assert again["navigate"]["url"] == f"{exact_url}#at-target=4"
+
+
+def test_season_links_are_stored_per_season_and_never_cross_open(client, tracking_env):
+    enable(client)
+    seasons = [
+        make_season(9401, "Blue Box", 25, 11, year=2024),
+        make_season(9402, "Blue Box Season 2", 12, 0, year=2026),
+    ]
+    entry = add_entry(
+        client,
+        "Blue Box",
+        "ANIME",
+        progress=11,
+        total_units=37,
+        status="RELEASING",
+    )
+    set_entry_seasons(entry["id"], seasons)
+
+    s1_key = "048b09ae-be2a-4cab-ff41-99f83ed45eeb"
+    s1_url = f"https://animepahe.pw/anime/{s1_key}"
+    s2_key = "85e7a7c3-fa13-ef2f-38ad-68d1ab612bac"
+    s2_url = f"https://animepahe.pw/anime/{s2_key}"
+
+    # Simulate an install that already remembered the later season's page.
+    linked_s2 = client.post(
+        "/api/tracking/link",
+        json={
+            "entry_id": entry["id"],
+            "series_url": s2_url,
+            "series_title": "Blue Box Season 2",
+        },
+    )
+    assert linked_s2.status_code == 200
+    assert linked_s2.json()["link"]["season_index"] == 1
+    # Simulate an older database that only had the single tracking_links row.
+    import os
+    import sqlite3
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute(
+            "DELETE FROM tracking_season_links WHERE entry_id = ?", (entry["id"],)
+        )
+
+    # Target is still season 1 episode 12: never open the season 2 link.
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["season_title"] == "Blue Box"
+    assert session["target_unit"] == 12
+    assert session["link"] is None
+    first = observe(client, session["id"])
+    assert first["navigate"]["url"].startswith("https://animepahe.pw/?at_query=Blue%20Box")
+
+    candidates = [
+        {
+            "url": s1_url,
+            "title": "Blue Box",
+            "context": "Year: 2024 TV RELEASING",
+            "year": 2024,
+        },
+        {
+            "url": s2_url,
+            "title": "Blue Box Season 2",
+            "context": "Year: 2026 TV RELEASING",
+            "year": 2026,
+        },
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            first["navigate"]["url"],
+            {"searchDone": True, "searchCandidates": candidates},
+        ),
+    )
+    assert result["overlay"] is None
+    assert result["navigate"]["url"] == f"{s1_url}#at-target=12"
+
+    unit_urls = [f"https://animepahe.pw/play/{s1_key}/eps{i:03d}" for i in range(1, 26)]
+    series_facts = {
+        "series": {"key": s1_key, "url": s1_url, "title": "Blue Box"},
+        "unitsBusy": False,
+        "units": [
+            {"url": unit_urls[i - 1], "number": i, "label": f"Episode {i}"}
+            for i in range(1, 26)
+        ],
+    }
+    series_snapshot = top_snapshot(s1_url, series_facts)
+    observe(client, session["id"], series_snapshot)
+    result = observe(
+        client,
+        session["id"],
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["link"]["series_key"] == s1_key
+    assert result["session"]["link"]["season_index"] == 0
+
+    # After finishing season 1, the previously confirmed season 2 mapping is
+    # still available even though the primary link is now season 1.
+    seasons[0]["progress"] = 25
+    seasons[0]["completed"] = True
+    update_entry_progress_with_seasons(entry["id"], 25, seasons)
+    reopened = open_tracking(client, entry["id"])
+    active = reopened["active_session"]
+    assert active["season_title"] == "Blue Box Season 2"
+    assert active["target_unit"] == 1
+    assert active["link"] is not None
+    assert active["link"]["series_key"] == s2_key
+    again = observe(client, active["id"])
+    assert again["navigate"]["url"] == f"{s2_url}#at-target=1"
+
+    # Unlinking clears every remembered season mapping too.
+    unlinked = client.delete(f"/api/tracking/link/{entry['id']}")
+    assert unlinked.status_code == 200
+    after_unlink = open_tracking(client, entry["id"])
+    assert after_unlink["active_session"]["link"] is None
+    search = observe(client, after_unlink["active_session"]["id"])
+    assert search["navigate"]["url"].startswith("https://animepahe.pw/?at_query=Blue%20Box%20Season%202")
+
+
+def test_completed_entry_anchors_on_final_season_not_first_season(client, tracking_env):
+    enable(client)
+    seasons = [
+        make_season(9501, "Black Clover", 170, 170, year=2017),
+        make_season(9502, "Black Clover 2nd Season", 13, 13, year=2026),
+    ]
+    entry = add_entry(
+        client,
+        "Black Clover",
+        "ANIME",
+        progress=183,
+        total_units=183,
+        user_completed=True,
+        status="FINISHED",
+    )
+    set_entry_seasons(entry["id"], seasons)
+
+    # A stale legacy season 1 link must not be reused for the final season.
+    s1_key = "30ff0292-aa2e-fd44-cfae-4f7073f55309"
+    s1_url = f"https://animepahe.pw/anime/{s1_key}"
+    client.post(
+        "/api/tracking/link",
+        json={"entry_id": entry["id"], "series_url": s1_url, "series_title": "Black Clover"},
+    )
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    assert session["caught_up"] is True
+    assert session["season_title"] == "Black Clover 2nd Season"
+    assert session["target_unit"] == 13
+    assert session["link"] is None
+    first = observe(client, session["id"])
+    assert "at_query=Black%20Clover%202nd%20Season" in first["navigate"]["url"]
+    assert "at_fallback=Black%20Clover" in first["navigate"]["url"]
+
+    s2_key = "e84e6f52-9e98-4814-fd4b-3ab9f9f3a1d8"
+    s2_url = f"https://animepahe.pw/anime/{s2_key}"
+    candidates = [
+        {
+            "url": s1_url,
+            "title": "Black Clover",
+            "context": "Year: 2017 TV FINISHED",
+            "year": 2017,
+        },
+        {
+            "url": s2_url,
+            "title": "Black Clover Season 2",
+            "context": "Year: 2026 TV FINISHED",
+            "year": 2026,
+        },
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(
+            first["navigate"]["url"],
+            {"searchDone": True, "searchCandidates": candidates},
+        ),
+    )
+    assert result["overlay"] is None
+    assert result["navigate"]["url"] == f"{s2_url}#at-target=13"
+    assert result["session"]["season_title"] == "Black Clover 2nd Season"
+
+    unit_urls = [f"https://animepahe.pw/play/{s2_key}/eps{i:03d}" for i in range(1, 14)]
+    series_facts = {
+        "series": {"key": s2_key, "url": s2_url, "title": "Black Clover Season 2"},
+        "unitsBusy": False,
+        "units": [
+            {"url": unit_urls[i - 1], "number": i, "label": f"Episode {i}"}
+            for i in range(1, 14)
+        ],
+    }
+    series_snapshot = top_snapshot(s2_url, series_facts)
+    result = observe(client, session["id"], series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
+    assert "all caught up" in result["overlay"]["body"]
+    # Caught-up mode must not queue a nonexistent next episode.
+    assert result["navigate"]["url"] == f"{s2_url}#at-target=13"
+
+    result = observe(
+        client,
+        session["id"],
+        series_snapshot,
+        action={"action": "confirm_candidate", "value": 0},
+    )
+    assert result["session"]["linked"] is True
+    assert result["session"]["caught_up"] is True
+    assert result["session"]["link"]["series_key"] == s2_key
+    assert result["session"]["link"]["season_index"] == 1
+    assert result["overlay"]["title"] == "You're all caught up"
+    assert result["overlay"]["actions"][0]["id"] == "dismiss"
+    assert client.get("/api/entries").json()[0]["progress"] == 183
+
+    # Repeat open goes straight to the remembered final season page.
+    reopened = open_tracking(client, entry["id"])
+    assert reopened["active_session"]["link"]["series_key"] == s2_key
+    again = observe(client, reopened["active_session"]["id"])
+    assert again["navigate"]["url"] == f"{s2_url}#at-target=13"
+
+
+def test_manga_alias_search_episode_labelled_chapters_and_progress(
+    client, tracking_env, monkeypatch
+):
+    monkeypatch.setattr(tracking, "MANGA_LOOSE_DWELL_SECONDS", 0.0)
+    enable(client)
+    media = {
+        "title": {
+            "romaji": "Nae Choeaeneun Makchareul Tanda",
+            "english": "My Bias Gets on the Last Train",
+            "native": "내 최애는 막차를 탄다",
+        },
+        "format": "MANGA",
+    }
+    set_cached_media(187944, media)
+    entry = add_entry(
+        client,
+        "Nae Choeaeneun Makchareul Tanda",
+        "MANGA",
+        progress=3,
+        total_units=91,
+    )
+    import os
+    import sqlite3
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute(
+            "UPDATE media_entries SET anilist_id = ? WHERE id = ?",
+            (187944, int(entry["id"])),
+        )
+
+    opened = open_tracking(client, entry["id"])
+    session = opened["active_session"]
+    first = observe(client, session["id"])
+    search_target = first["navigate"]["url"]
+    assert search_target.startswith("https://weebcentral.com/search?text=Nae%20Choeaeneun")
+    # WeebCentral must also try the English/native aliases when the romaji query
+    # returns nothing.
+    assert "my%20bias%20gets%20on%20the%20last%20train" in search_target.lower()
+
+    series_key = "01KB07J1DCNKW1WTVYBRXSA6AK"
+    series_url = f"https://weebcentral.com/series/{series_key}"
+    candidates = [
+        {
+            "url": series_url,
+            "title": "My Bias Gets on the Last Train",
+            "context": "My Bias Gets on the Last Train Year: 2024 Status: Ongoing Type: Manhwa",
+            "year": 2024,
+        },
+        {
+            "url": "https://weebcentral.com/series/01OTHER00000000000000000",
+            "title": "My Bias Gets on the Last Train: Side Story",
+            "context": "Year: 2024 Status: Ongoing Type: Manhwa",
+            "year": 2024,
+        },
+    ]
+    result = observe(
+        client,
+        session["id"],
+        top_snapshot(search_target, {"searchDone": True, "searchCandidates": candidates}),
+    )
+    assert result["overlay"] is None
+    assert result["navigate"]["url"] == series_url
+
+    # The page agent normalizes WeebCentral's "Episode N" chapter labels to
+    # "Chapter N"; snapshots arrive already normalized.
+    units = [
+        {
+            "url": f"https://weebcentral.com/chapters/CH{i:04d}",
+            "number": i,
+            "label": f"Chapter {i}",
+        }
+        for i in range(1, 92)
+    ]
+    series_facts = {
+        "series": {"key": series_key, "url": series_url, "title": "My Bias Gets on the Last Train"},
+        "unitsBusy": False,
+        "units": units,
+    }
+    series_snapshot = top_snapshot(series_url, series_facts)
+    result = observe(client, session["id"], series_snapshot)
+    assert result["overlay"]["title"] == "Is this the right series?"
+    assert result["navigate"]["url"] == units[3]["url"]
+    assert result["session"]["linked"] is False
+    assert result["session"]["link_pending"] is True
+
+    # Reading the right chapter implicitly confirms the provisional mapping.
+    chapter = top_snapshot(
+        units[3]["url"],
+        {
+            "pageUnit": {
+                "number": 4,
+                "label": "Chapter 4",
+                "seriesKey": series_key,
+                "seriesUrl": series_url,
+                "seriesTitle": "My Bias Gets on the Last Train",
+            }
+        },
+        title="Episode 4 | My Bias Gets on the Last Train | Weeb Central",
+    )
+    observe(client, session["id"], chapter)
+    status = observe(client, session["id"], chapter)
+    assert status["session"]["progress"] == 4
+    assert status["session"]["current_label"] == "Chapter 4"
+    assert status["session"]["linked"] is True
+    assert status["session"]["link"]["series_title"] == "My Bias Gets on the Last Train"
+    assert status["overlay"]["title"] == "Chapter 4 marked as read"
+    links = client.get("/api/tracking/status").json()["links"]
+    assert len(links) == 1
+    assert links[0]["series_title"] == "My Bias Gets on the Last Train"
+
+
+def test_weebcentral_agent_parses_episode_labels_and_alias_queries():
+    import tracking_browser
+
+    agent = tracking_browser.build_agent_js()
+    # WeebCentral labels manhwa chapters as "Episode N"; the agent must parse
+    # and normalize them, and follow at_fallback/at_alt search queries.
+    assert "?:chapter|episode|ch" in agent
+    assert "Chapter ' + number" in agent
+    assert "at_alt" in agent
+    assert "getAll('at_alt')" in agent
+    assert "Episode" in agent
+    # AnimePahe also tries every alias query before falling back to site search.
+    assert "tryQueries" in agent
+    assert "Promise.all(queries.map" in agent
 
 
 def test_challenge_page_shows_help_overlay(client, tracking_env):

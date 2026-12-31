@@ -305,8 +305,10 @@ AGENT_JS_TEMPLATE = r"""
       let url;
       try { url = new URL(a.getAttribute('href'), base).href; } catch (e) { continue; }
       if (seen.has(url)) continue;
-      const text = norm(a.textContent || '');
-      const m = text.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i);
+      const text = norm((a.textContent || '') + ' ' + (a.getAttribute('title') || ''));
+      // WeebCentral labels chapters "Chapter N", but manhwa titles often use
+      // "Episode N" (or "Ch. N"); treat all of them as chapters.
+      const m = text.match(/(?:^|\b)(?:chapter|episode|ch\.?)\s*#?\s*([0-9]+(?:\.[0-9]+)?)/i);
       if (!m) continue;
       const num = Number(m[1]);
       if (!Number.isFinite(num)) continue;
@@ -324,13 +326,14 @@ AGENT_JS_TEMPLATE = r"""
     if (m) {
       pageKey = 'ch:' + m[1];
       const titleParts = String(document.title || '').split('|').map(norm).filter(Boolean);
-      let label = titleParts.find((p) => /chapter/i.test(p)) || '';
-      let numMatch = label.match(/([0-9]+(?:\.[0-9]+)?)/);
+      const unitPart = titleParts.find((p) => /(?:chapter|episode|ch\.)/i.test(p)) || '';
+      const numMatch = unitPart.match(/([0-9]+(?:\.[0-9]+)?)/);
       let number = numMatch ? Number(numMatch[1]) : null;
+      let label = number !== null ? 'Chapter ' + numMatch[1] : '';
       if (number === null) {
         const h1 = document.querySelector('h1');
         const text = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1200) : ''));
-        const mm = text.match(/chapter\s*([0-9]+(?:\.[0-9]+)?)/i);
+        const mm = text.match(/(?:chapter|episode|ch\.?)\s*#?\s*([0-9]+(?:\.[0-9]+)?)/i);
         if (mm) { number = Number(mm[1]); label = 'Chapter ' + mm[1]; }
       }
       let seriesKey = '';
@@ -347,7 +350,8 @@ AGENT_JS_TEMPLATE = r"""
         break;
       }
       if (!seriesTitle) {
-        seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/chapter/i.test(p))[0] || '';
+        seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/(?:chapter|episode|ch\.)/i.test(p))[0] || '';
+        seriesTitle = cleanTitle(seriesTitle);
       }
       if (number !== null && seriesKey) {
         setFacts({
@@ -402,28 +406,54 @@ AGENT_JS_TEMPLATE = r"""
     if (/^\/search/i.test(path)) {
       const params = new URLSearchParams(location.search);
       const searchInput = document.querySelector('#advanced-search-form input[name="text"], input[name="text"], input[name="query"], input[name="q"]');
-      let query = (searchInput && searchInput.value ? searchInput.value : '').trim()
-        || (params.get('text') || params.get('query') || params.get('q') || '').trim();
-      const key = 'search:' + query.toLowerCase();
+      let query = (params.get('text') || params.get('query') || params.get('q') || '').trim()
+        || (searchInput && searchInput.value ? searchInput.value.trim() : '');
+      const rawQueries = [query];
+      const fb = (params.get('at_fallback') || '').trim();
+      if (fb) rawQueries.push(fb);
+      for (const alt of params.getAll('at_alt')) {
+        const value = (alt || '').trim();
+        if (value) rawQueries.push(value);
+      }
+      const queries = [];
+      const seenQ = new Set();
+      for (const value of rawQueries) {
+        const lower = value.toLowerCase();
+        if (!value || seenQ.has(lower)) continue;
+        seenQ.add(lower);
+        queries.push(value);
+      }
+      const key = 'search:' + queries.map((q) => q.toLowerCase()).join('|');
       if (key !== pageKey) {
         pageKey = key;
-        if (!query) {
+        if (!queries.length) {
           setFacts({ searchDone: false, searchCandidates: [] });
           return;
         }
         setFacts({ searchDone: false });
-        const url = origin + '/search/data?display_mode=Full+Display&text=' + encodeURIComponent(query) + '&sort=Best+Match';
-        fetchText(url, { 'HX-Request': 'true' })
-          .then((html) => {
+        const fetchQuery = (q) => fetchText(
+          origin + '/search/data?display_mode=Full+Display&text=' + encodeURIComponent(q) + '&sort=Best+Match',
+          { 'HX-Request': 'true' }
+        ).then((html) => parseWeebSearch(html));
+        Promise.all(queries.map((q) => fetchQuery(q).catch(() => [])))
+          .then((pages) => {
             if (pageKey !== key) return;
-            let candidates = parseWeebSearch(html);
-            if (!candidates.length) candidates = parseWeebSearch(document.documentElement.innerHTML);
-            setFacts({ searchDone: true, searchCandidates: candidates, searchError: false });
-            snapshot();
-          })
-          .catch(() => {
-            if (pageKey !== key) return;
-            const candidates = parseWeebSearch(document.documentElement.innerHTML);
+            const candidates = [];
+            const seenUrls = new Set();
+            for (const page of pages) {
+              for (const cand of page) {
+                if (!cand || !cand.url || seenUrls.has(cand.url)) continue;
+                seenUrls.add(cand.url);
+                candidates.push(cand);
+              }
+            }
+            if (!candidates.length) {
+              for (const cand of parseWeebSearch(document.documentElement.innerHTML)) {
+                if (!cand || !cand.url || seenUrls.has(cand.url)) continue;
+                seenUrls.add(cand.url);
+                candidates.push(cand);
+              }
+            }
             setFacts({ searchDone: true, searchCandidates: candidates, searchError: candidates.length === 0 });
             snapshot();
           });
@@ -784,11 +814,25 @@ AGENT_JS_TEMPLATE = r"""
       const input = findAnimeSearchInput();
       if (input && input.value && input.value.trim()) query = input.value.trim();
     }
-    const fallbackQuery = (params.get('at_fallback') || '').trim();
-    const key = 'search:' + query.toLowerCase() + '|' + fallbackQuery.toLowerCase();
+    const rawQueries = [query];
+    const fb = (params.get('at_fallback') || '').trim();
+    if (fb) rawQueries.push(fb);
+    for (const alt of params.getAll('at_alt')) {
+      const value = (alt || '').trim();
+      if (value) rawQueries.push(value);
+    }
+    const queries = [];
+    const seenQ = new Set();
+    for (const value of rawQueries) {
+      const lower = value.toLowerCase();
+      if (!value || seenQ.has(lower)) continue;
+      seenQ.add(lower);
+      queries.push(value);
+    }
+    const key = 'search:' + queries.map((q) => q.toLowerCase()).join('|');
     if (key !== pageKey) {
       pageKey = key;
-      if (!query) {
+      if (!queries.length) {
         setFacts({ searchDone: false, searchCandidates: [] });
         return;
       }
@@ -833,32 +877,18 @@ AGENT_JS_TEMPLATE = r"""
         else finish([], true);
       };
       prefillSiteSearch(query);
-      fetchCands(query)
-        .then((cands) => {
-          if (cands.length) { finish(cands, false); return; }
-          if (fallbackQuery && fallbackQuery.toLowerCase() !== query.toLowerCase()) {
-            fetchCands(fallbackQuery)
-              .then((fallbackCands) => {
-                if (fallbackCands.length) finish(fallbackCands, false);
-                else siteSearchFallback();
-              })
-              .catch(siteSearchFallback);
-            return;
-          }
-          siteSearchFallback();
-        })
-        .catch(() => {
-          if (fallbackQuery && fallbackQuery.toLowerCase() !== query.toLowerCase()) {
-            fetchCands(fallbackQuery)
-              .then((fallbackCands) => {
-                if (fallbackCands.length) finish(fallbackCands, false);
-                else siteSearchFallback();
-              })
-              .catch(siteSearchFallback);
-            return;
-          }
-          siteSearchFallback();
-        });
+      const tryQueries = async () => {
+        for (const candidateQuery of queries) {
+          if (pageKey !== key) return;
+          try {
+            const cands = await fetchCands(candidateQuery);
+            if (pageKey !== key) return;
+            if (cands.length) { finish(cands, false); return; }
+          } catch (e) {}
+        }
+        if (pageKey === key) siteSearchFallback();
+      };
+      tryQueries();
       return;
     }
     if (facts && facts.searchDone && (!facts.searchCandidates || !facts.searchCandidates.length) && query) {
