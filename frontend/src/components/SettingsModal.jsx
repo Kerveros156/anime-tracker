@@ -9,9 +9,11 @@ import {
   Eye,
   HardDriveDownload,
   Heart,
+  KeyRound,
   Layers,
   Loader2,
   Palette,
+  Smartphone,
   Power,
   PowerOff,
   RefreshCw,
@@ -66,6 +68,15 @@ function formatCtx(value) {
     return `${Number.isInteger(k) ? k : k.toFixed(1)}K`
   }
   return String(num)
+}
+
+function formatLocalTime(value) {
+  if (!value) return 'never'
+  try {
+    return new Date(value).toLocaleString()
+  } catch {
+    return String(value)
+  }
 }
 
 function ThemePreview({ theme }) {
@@ -165,8 +176,13 @@ export default function SettingsModal({
   const [trackingAction, setTrackingAction] = useState(null)
   const [trackingError, setTrackingError] = useState(null)
   const [confirmRemoveTracking, setConfirmRemoveTracking] = useState(false)
+  const [mobileState, setMobileState] = useState(null)
+  const [mobileBusy, setMobileBusy] = useState(null)
+  const [mobileError, setMobileError] = useState(null)
+  const [pairing, setPairing] = useState(null)
   const panelRef = useRef(null)
   const tracking = trackingState || trackingProp
+  const mobile = mobileState
 
   useEffect(() => {
     if (!open) return
@@ -178,6 +194,8 @@ export default function SettingsModal({
     setExportError(null)
     setTrackingError(null)
     setConfirmRemoveTracking(false)
+    setMobileError(null)
+    setPairing(null)
   }, [open, settings?.num_ctx, settings?.keep_alive])
 
   useEffect(() => {
@@ -197,10 +215,78 @@ export default function SettingsModal({
       .catch(() => {
         // The status stays at the last known value.
       })
+    api
+      .getMobileTrackingStatus()
+      .then((data) => {
+        if (cancelled || !data) return
+        setMobileState(data)
+      })
+      .catch(() => {
+        // Phone tracking status stays at the last known value.
+      })
     return () => {
       cancelled = true
     }
   }, [open, onTrackingChanged])
+
+  const refreshMobileStatus = async () => {
+    try {
+      const data = await api.getMobileTrackingStatus()
+      if (data) setMobileState(data)
+    } catch {
+      // Keep the last known status.
+    }
+  }
+
+  const handleMobileToggle = async (enable) => {
+    if (mobileBusy) return
+    setMobileBusy(enable ? 'enable' : 'disable')
+    setMobileError(null)
+    try {
+      const data = await api.setMobileTrackingEnabled(enable)
+      setMobileState(data)
+      if (!enable) setPairing(null)
+      notify?.(
+        enable
+          ? 'Phone tracking is on. Generate a pairing code, then pair the Firefox extension.'
+          : 'Phone tracking is off. Paired phones keep their pairing for next time.',
+        'success',
+      )
+    } catch (err) {
+      setMobileError(err?.message || 'Could not update phone tracking.')
+    } finally {
+      setMobileBusy(null)
+    }
+  }
+
+  const handleCreatePairing = async () => {
+    if (mobileBusy) return
+    setMobileBusy('pair')
+    setMobileError(null)
+    try {
+      const data = await api.createMobilePairing()
+      setPairing(data)
+    } catch (err) {
+      setMobileError(err?.message || 'Could not create a pairing code.')
+    } finally {
+      setMobileBusy(null)
+    }
+  }
+
+  const handleRevokeDevice = async (deviceId, name) => {
+    if (mobileBusy) return
+    setMobileBusy(`revoke:${deviceId}`)
+    setMobileError(null)
+    try {
+      const data = await api.revokeMobileDevice(deviceId)
+      setMobileState(data)
+      notify?.(`${name || 'Phone'} was unpaired. Its token no longer works.`, 'success')
+    } catch (err) {
+      setMobileError(err?.message || 'Could not unpair that phone.')
+    } finally {
+      setMobileBusy(null)
+    }
+  }
 
   const handleTrackingAction = async (action) => {
     if (trackingAction) return
@@ -218,7 +304,12 @@ export default function SettingsModal({
           'Tracking removed. The managed browser profile, filter cache, site links and tracking history were deleted.',
       }
       notify?.(messages[action] || 'Tracking settings updated.', 'success')
-      if (action === 'uninstall') onDataChanged?.()
+      if (action === 'uninstall') {
+        setMobileState(null)
+        setPairing(null)
+        onDataChanged?.()
+      }
+      await refreshMobileStatus()
     } catch (err) {
       setTrackingError(err?.message || 'Could not update watch/read tracking.')
     } finally {
@@ -838,6 +929,242 @@ export default function SettingsModal({
               >
                 <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
                 {trackingError}
+              </div>
+            )}
+          </section>
+
+          {/* Phone tracking (Firefox Android extension) */}
+          <section className="rounded-2xl border-[1.5px] border-ink/20 bg-paper-50 p-4 shadow-card sm:p-5">
+            <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
+              <div className="flex items-start gap-2.5">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border-[1.5px] border-ink/20 bg-sky-500/10 text-sky-800">
+                  <Smartphone size={16} />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-display text-[15px] font-bold tracking-tight text-ink">
+                      Phone tracking
+                    </h3>
+                    <span
+                      className={cn(
+                        'chip px-2 py-0.5 text-[9.5px]',
+                        mobile?.running
+                          ? 'border-emerald-700/30 bg-emerald-600/10 text-emerald-800'
+                          : mobile?.preference_enabled
+                            ? 'border-amber-700/35 bg-amber-500/15 text-amber-900'
+                            : 'border-ink/20 bg-paper-100 text-ink-600',
+                      )}
+                    >
+                      {mobile?.running
+                        ? 'Listening'
+                        : mobile?.preference_enabled
+                          ? 'Turned on, not listening'
+                          : 'Off'}
+                    </span>
+                  </div>
+                  <p className="mt-1 max-w-lg text-[11.5px] leading-relaxed text-ink-500">
+                    Optional Firefox on Android extension for tracking AnimePahe episodes and Weeb Central
+                    chapters on your phone. It sends observations to this PC only; matching, progress,
+                    undo and season handling use the same tracker as the managed browser. Your phone
+                    must be able to reach this PC.
+                  </p>
+                </div>
+              </div>
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                {mobile?.preference_enabled ? (
+                  <button
+                    type="button"
+                    onClick={() => handleMobileToggle(false)}
+                    disabled={Boolean(mobileBusy)}
+                    className="btn-ghost h-10 px-4 text-[12.5px]"
+                  >
+                    {mobileBusy === 'disable' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <PowerOff size={14} />
+                    )}
+                    Turn off
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleMobileToggle(true)}
+                    disabled={Boolean(mobileBusy) || tracking?.state !== 'enabled'}
+                    title={
+                      tracking?.state !== 'enabled'
+                        ? 'Turn on Watch/Read tracking first.'
+                        : 'Enable the phone tracking listener'
+                    }
+                    className="btn-primary h-10 px-4 text-[12.5px]"
+                  >
+                    {mobileBusy === 'enable' ? (
+                      <Loader2 size={14} className="animate-spin" />
+                    ) : (
+                      <Smartphone size={14} />
+                    )}
+                    Enable phone tracking
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {tracking?.state !== 'enabled' && !mobile?.preference_enabled && (
+              <p className="mt-3 rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-ink-600">
+                Turn on Watch &amp; Read tracking above first. Phone tracking uses the same matching and
+                progress engine.
+              </p>
+            )}
+
+            {mobile?.error && (
+              <p
+                role="alert"
+                className="mt-3 flex items-start gap-2 rounded-xl border-[1.5px] border-amber-700/35 bg-amber-100/70 px-3.5 py-2.5 text-[11.5px] leading-relaxed text-amber-950"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-700" />
+                {mobile.error}
+              </p>
+            )}
+
+            {mobile?.preference_enabled && (
+              <div className="mt-3.5 grid gap-3 lg:grid-cols-2">
+                <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 p-3.5 lg:col-span-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <div className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                      Desktop address for the phone
+                    </div>
+                    <span className="text-[10.5px] text-ink-500">
+                      Port {mobile.port}
+                      {mobile.running ? ' · listener running' : ' · listener stopped'}
+                    </span>
+                  </div>
+                  {(mobile.urls || []).length > 0 ? (
+                    <ul className="mt-2 grid gap-1.5">
+                      {(mobile.urls || []).map((item) => (
+                        <li
+                          key={item.url}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/12 bg-paper-50 px-2.5 py-1.5"
+                        >
+                          <code className="break-all font-mono text-[11px] font-semibold text-ink-800">
+                            {item.url}
+                          </code>
+                          <span className="text-[10px] font-medium text-ink-500">{item.label}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-2 text-[11.5px] text-ink-500">No usable address was found yet.</p>
+                  )}
+                  <p className="mt-2 text-[11px] leading-relaxed text-ink-600">
+                    Use a Tailscale address (<code className="font-mono text-[10px]">100.x.x.x</code> or
+                    your <code className="font-mono text-[10px]">*.ts.net</code> name) when the phone is
+                    away from home. Plain local-network HTTP is only for a trusted home Wi-Fi.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 p-3.5">
+                  <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                    <KeyRound size={12} />
+                    Pair a phone
+                  </div>
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-ink-600">
+                    Install the Anime Tracker phone extension in Firefox on Android, open its options,
+                    enter one of the addresses above and this one-time code.
+                  </p>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleCreatePairing}
+                      disabled={Boolean(mobileBusy) || !mobile.running}
+                      title={
+                        mobile.running
+                          ? 'Create a one-time pairing code'
+                          : 'The listener is not running right now.'
+                      }
+                      className="btn-soft h-9 px-3.5 text-[12px]"
+                    >
+                      {mobileBusy === 'pair' ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <KeyRound size={13} />
+                      )}
+                      Generate pairing code
+                    </button>
+                    {pairing && (
+                      <div className="flex flex-wrap items-baseline gap-2">
+                        <code className="rounded-lg border-[1.5px] border-ink/25 bg-paper-50 px-2.5 py-1 font-mono text-[16px] font-bold tracking-[0.12em] text-ink">
+                          {pairing.code}
+                        </code>
+                        <span className="text-[10.5px] text-ink-500">
+                          one-time · expires {formatLocalTime(pairing.expires_at)}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border-[1.5px] border-ink/12 bg-paper-100/70 p-3.5">
+                  <div className="font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-ink-500">
+                    Paired phones ({(mobile.devices || []).length})
+                  </div>
+                  {(mobile.devices || []).length > 0 ? (
+                    <ul className="mt-2 grid gap-2">
+                      {(mobile.devices || []).map((device) => (
+                        <li
+                          key={device.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-ink/12 bg-paper-50 px-2.5 py-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] font-semibold text-ink-800">
+                              {device.name || 'Android phone'}
+                            </div>
+                            <div className="text-[10px] text-ink-500">
+                              Paired {formatLocalTime(device.created_at)} · last seen{' '}
+                              {formatLocalTime(device.last_seen_at)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRevokeDevice(device.id, device.name)}
+                            disabled={Boolean(mobileBusy)}
+                            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border-[1.5px] border-rose-700/35 bg-rose-50 px-2.5 text-[11px] font-semibold text-rose-800 transition-colors hover:bg-rose-100 disabled:opacity-50"
+                          >
+                            {mobileBusy === `revoke:${device.id}` ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Trash2 size={12} />
+                            )}
+                            Unpair
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-1.5 text-[11.5px] text-ink-500">
+                      No phones paired yet. Pairing codes are single-use, hashed in the database and
+                      expire after 10 minutes.
+                    </p>
+                  )}
+                </div>
+
+                <p className="flex items-start gap-2 rounded-xl border-[1.5px] border-dashed border-ink/20 bg-paper-100 px-3.5 py-2.5 text-[11px] leading-relaxed text-ink-600 lg:col-span-2">
+                  <ShieldCheck size={13} className="mt-0.5 shrink-0 text-emerald-700" />
+                  <span>
+                    The phone API runs on its own port, requires a revocable per-device bearer token
+                    (stored hashed on this PC), rejects public Host/Origin requests and does not expose
+                    the desktop app API. Removing Watch &amp; Read tracking also deletes phone pairings
+                    and queued event history while keeping your list and progress.
+                  </span>
+                </p>
+              </div>
+            )}
+
+            {mobileError && (
+              <div
+                role="alert"
+                className="mt-3.5 flex items-start gap-2 rounded-xl border-[1.5px] border-rose-700/30 bg-rose-100/70 px-3.5 py-2.5 text-[12px] leading-relaxed text-rose-950"
+              >
+                <AlertCircle size={14} className="mt-0.5 shrink-0 text-rose-700" />
+                {mobileError}
               </div>
             )}
           </section>

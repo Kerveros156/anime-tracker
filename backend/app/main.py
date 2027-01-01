@@ -19,6 +19,7 @@ from . import (
     chat,
     config,
     entries,
+    mobile,
     models as model_catalog,
     ollama_client,
     ollama_service,
@@ -32,6 +33,7 @@ from .schemas import (
     ChatRequest,
     EntryCreate,
     EntryUpdate,
+    MobileFeatureRequest,
     ModelPullRequest,
     OnboardingCompleteRequest,
     RecommendationRequest,
@@ -67,10 +69,18 @@ async def lifespan(_app: FastAPI):
             entries.update_cached_anime_titles(conn)
     except Exception:  # pragma: no cover
         logger.exception("Could not update saved rankings or anime titles at startup")
+    try:
+        mobile.sync_listener()
+    except Exception:
+        logger.exception("Could not start the phone tracking listener")
     logger.info("Anime Tracker API ready · SQLite: %s", db_path())
     try:
         yield
     finally:
+        try:
+            mobile.stop_listener()
+        except Exception:
+            logger.exception("Could not stop the phone tracking listener")
         await anilist.close_client()
 
 
@@ -535,6 +545,32 @@ async def tracking_observe(payload: TrackingObserveRequest) -> dict[str, Any]:
 @app.get("/api/tracking/browser/poll/{session_id}")
 async def tracking_poll(session_id: str) -> dict[str, Any]:
     return tracking.browser_poll(session_id)
+
+
+# ---------------------------------------------------------------------------
+# Optional phone tracking (Firefox Android extension)
+# ---------------------------------------------------------------------------
+
+
+@app.get("/api/tracking/mobile")
+async def tracking_mobile_status() -> dict[str, Any]:
+    return mobile.mobile_status()
+
+
+@app.post("/api/tracking/mobile/feature")
+async def tracking_mobile_feature(payload: MobileFeatureRequest) -> dict[str, Any]:
+    return mobile.set_mobile_enabled(payload.action == "enable")
+
+
+@app.post("/api/tracking/mobile/pairing")
+async def tracking_mobile_pairing() -> dict[str, Any]:
+    return mobile.create_pairing_code()
+
+
+@app.delete("/api/tracking/mobile/devices/{device_id}")
+async def tracking_mobile_revoke(device_id: str) -> dict[str, Any]:
+    mobile.revoke_device(device_id)
+    return mobile.mobile_status()
 
 
 # ---------------------------------------------------------------------------

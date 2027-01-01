@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anime Tracker Phone Tracking</title>
+  <link rel="stylesheet" href="options.css">
+</head>
+<body>
+  <main class="page">
+    <header class="hero">
+      <div class="brand">Anime Tracker</div>
+      <h1>Phone tracking</h1>
+      <p>Pair this Firefox on Android with the Anime Tracker desktop app to update episodes and chapters automatically.</p>
+    </header>
+
+    <div id="statusCard" class="card">
+      <div class="row">
+        <span class="dot" id="statusDot"></span>
+        <strong id="statusTitle">Checking…</strong>
+      </div>
+      <p id="statusText" class="muted"></p>
+      <dl id="statusMeta" class="meta" hidden></dl>
+      <div class="actions">
+        <button id="testBtn" class="secondary" type="button">Test connection</button>
+        <button id="unpairBtn" class="danger" type="button" hidden>Unpair this phone</button>
+      </div>
+    </div>
+
+    <form id="pairForm" class="card">
+      <h2>Pair with desktop</h2>
+      <p class="muted">In Anime Tracker on your computer: Settings → Watch &amp; Read tracking → Phone tracking → Enable, then Generate pairing code.</p>
+      <label>Desktop server URL
+        <input id="serverUrl" name="serverUrl" type="url" inputmode="url" autocomplete="url" placeholder="http://192.168.1.20:8765 or your Tailscale URL" required>
+      </label>
+      <label>Pairing code
+        <input id="code" name="code" type="text" inputmode="text" autocomplete="one-time-code" autocapitalize="characters" placeholder="ABCD-EFGH" maxlength="12" required>
+      </label>
+      <label>Phone name
+        <input id="deviceName" name="deviceName" type="text" maxlength="60" placeholder="My Android phone">
+      </label>
+      <button id="pairBtn" class="primary" type="submit">Pair</button>
+      <p id="pairMessage" class="message" role="status"></p>
+    </form>
+
+    <section class="card tips">
+      <h2>Tips</h2>
+      <ul>
+        <li>Open the sites normally in Firefox. Log in there and finish Cloudflare checks yourself; the extension only reads what the page shows.</li>
+        <li>On a video episode, the tracker saves progress after the video finishes or reaches 90%. For manga, it saves after you reach the end of the chapter.</li>
+        <li>Use the small <strong>AT</strong> chip on a page to mark the current episode/chapter manually or review progress.</li>
+        <li>Use Tailscale for connections outside your home network; plain HTTP on your local network is only for a trusted home Wi-Fi.</li>
+      </ul>
+    </section>
+  </main>
+  <script src="options.js"></script>
+</body>
+</html>

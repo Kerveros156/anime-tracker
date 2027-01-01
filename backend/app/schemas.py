@@ -151,6 +151,12 @@ class TrackingFeatureRequest(BaseModel):
     action: Literal["enable", "disable", "decline", "uninstall"]
 
 
+class MobileFeatureRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["enable", "disable"]
+
+
 class TrackingOpenRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

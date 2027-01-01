@@ -249,6 +249,12 @@ def set_feature(action: str) -> dict[str, Any]:
             conn.execute("DELETE FROM tracking_season_links")
             conn.execute("DELETE FROM tracking_links")
             conn.execute("DELETE FROM tracking_events")
+            # Phone pairing/device data belongs to this optional feature too.
+            conn.execute("DELETE FROM mobile_pairing_codes")
+            conn.execute("DELETE FROM mobile_devices")
+            conn.execute("DELETE FROM mobile_events")
+            conn.execute("DELETE FROM tracking_progress_epochs")
+            set_setting(conn, "tracking_mobile_enabled", "0")
             set_setting(conn, "tracking_choice", "declined")
             set_setting(conn, "tracking_installed", "0")
 
@@ -261,6 +267,19 @@ def set_feature(action: str) -> dict[str, Any]:
         _STORAGE_CACHE["at"] = 0.0
         _STORAGE_CACHE["bytes"] = 0
         _STORAGE_CACHE["root"] = ""
+        try:
+            from . import mobile
+
+            mobile.on_tracking_uninstalled()
+        except Exception:
+            logger.exception("Could not stop the phone tracking listener")
+    elif action in {"enable", "disable", "decline"}:
+        try:
+            from . import mobile
+
+            mobile.sync_listener()
+        except Exception:
+            logger.exception("Could not sync the phone tracking listener")
     return status_payload()
 
 
@@ -1018,6 +1037,12 @@ def _queue_navigate(session: dict[str, Any], url: str | None) -> None:
         logger.warning("Refused to navigate managed browser to %s", url)
         return
     session["nav_seq"] = int(session.get("nav_seq") or 0) + 1
+    if session.get("mobile"):
+        # Phone browsers must never be redirected away from what the user
+        # opened; only an explicit action (for example "Watch next") may
+        # navigate, and the mobile response returns that URL as a directive.
+        session["suggested_navigate"] = url
+        return
     session["pending_navigate"] = {"seq": session["nav_seq"], "url": url}
 
 
@@ -1265,20 +1290,17 @@ def _entry_year_for_session(entry: dict[str, Any]) -> int | None:
     return _entry_year(entry)
 
 
-def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
-    """Open (or reuse) the managed browser for an entry's next unit."""
+def build_entry_session(
+    entry: dict[str, Any], *, session_id: str | None = None, queue_initial: bool = True
+) -> dict[str, Any]:
+    """Create the shared tracking state for an entry without UI side effects.
 
-    _require_enabled()
-    if not browser_available():
-        raise AppError(
-            "The managed browser is not available in this environment.",
-            code="tracking_unavailable",
-            status_code=503,
-        )
-    entry = entries.get_entry(entry_id)
+    Desktop managed-browser sessions and phone observations both use this state
+    machine.  The phone adapter passes ``queue_initial=False`` because a tab is
+    already on a page the user opened and must not be redirected to a search.
+    """
+
     source = _source_for_media(entry["media_type"])
-    close_active(clear_error=True)
-
     progress = int(entry.get("progress") or 0)
     total = entry.get("total_units")
     caught_up = bool(isinstance(total, int) and total > 0 and progress >= total)
@@ -1286,15 +1308,15 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
     target = max(1, target)
     entry_format = _entry_format(entry)
     rows = _season_rows(entry) if source == ANIME_SOURCE else []
+    entry_aliases = _entry_aliases(entry)
 
-    session_id = uuid.uuid4().hex
     session: dict[str, Any] = {
-        "id": session_id,
+        "id": session_id or uuid.uuid4().hex,
         "entry_id": int(entry["id"]),
         "entry_title": entry["title"],
         "media_type": entry["media_type"],
         "source": source,
-        "aliases": _entry_aliases(entry),
+        "aliases": entry_aliases,
         "entry_year": _entry_year_for_session(entry),
         "entry_format": entry_format,
         "progress": progress,
@@ -1304,7 +1326,7 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         "global_target": target,
         "link": None,
         "phase": "starting",
-        "phase_text": "Opening the managed browser…",
+        "phase_text": "Preparing tracking…",
         "started_at": utc_now_iso(),
         "last_seen_at": utc_now_iso(),
         "last_seen_monotonic": time.monotonic(),
@@ -1326,7 +1348,7 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
         "revision": 0,
         "season_rows": [],
         "focus_season": None,
-        "focus_aliases": list(_entry_aliases(entry)),
+        "focus_aliases": list(entry_aliases),
         "focus_title": entry["title"],
         "focus_year": _entry_year_for_session(entry),
         "focus_units": total,
@@ -1348,8 +1370,27 @@ def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
     link = _resolve_entry_link(int(entry["id"]), source, session, rows)
     session["link"] = link
     _bind_season_to_link(session, link)
-    initial_url = _series_navigate_url(session, link) if link else _search_url(session)
-    _queue_navigate(session, initial_url)
+    if queue_initial:
+        initial_url = _series_navigate_url(session, link) if link else _search_url(session)
+        _queue_navigate(session, initial_url)
+    return session
+
+
+def open_entry(entry_id: int, *, api_base: str) -> dict[str, Any]:
+    """Open (or reuse) the managed browser for an entry's next unit."""
+
+    _require_enabled()
+    if not browser_available():
+        raise AppError(
+            "The managed browser is not available in this environment.",
+            code="tracking_unavailable",
+            status_code=503,
+        )
+    entry = entries.get_entry(entry_id)
+    close_active(clear_error=True)
+
+    session = build_entry_session(entry)
+    session_id = session["id"]
     with _LOCK:
         globals()["_SESSION"] = session
         globals()["_LAST_BROWSER_ERROR"] = None
@@ -1799,6 +1840,36 @@ def _unit_label(
     return base
 
 
+def progress_epoch(entry_id: int) -> int:
+    """Per-entry epoch bumped when an automatic progress update is undone.
+
+    Mobile clients attach the epoch they last saw to queued observations.  A
+    completion captured before an undo is then discarded instead of silently
+    reapplying the undone progress when the phone reconnects.
+    """
+
+    with read_session() as conn:
+        row = conn.execute(
+            "SELECT epoch FROM tracking_progress_epochs WHERE entry_id = ?",
+            (int(entry_id),),
+        ).fetchone()
+    return int(row["epoch"] or 0) if row else 0
+
+
+def _bump_progress_epoch(entry_id: int) -> int:
+    with db_session() as conn:
+        conn.execute(
+            "INSERT INTO tracking_progress_epochs (entry_id, epoch) VALUES (?, 1) "
+            "ON CONFLICT(entry_id) DO UPDATE SET epoch = epoch + 1",
+            (int(entry_id),),
+        )
+        row = conn.execute(
+            "SELECT epoch FROM tracking_progress_epochs WHERE entry_id = ?",
+            (int(entry_id),),
+        ).fetchone()
+    return int(row["epoch"] or 0) if row else 0
+
+
 def _apply_progress(
     session: dict[str, Any],
     unit_number: int,
@@ -1808,6 +1879,8 @@ def _apply_progress(
 ) -> dict[str, Any] | None:
     """Forward-only progress update for the currently tracked entry."""
 
+    if session.get("suppress_progress"):
+        return None
     if unit_number is None or int(unit_number) <= 0:
         return None
     try:
@@ -1894,6 +1967,7 @@ def undo_event(event_id: int) -> dict[str, Any]:
         conn.execute(
             "UPDATE tracking_events SET undone = 1 WHERE id = ?", (int(row["id"]),)
         )
+    _bump_progress_epoch(int(row["entry_id"]))
     updated = entries.update_entry(
         int(row["entry_id"]), {"progress": previous, "user_completed": False}
     )
@@ -2754,15 +2828,16 @@ def _process_unit_page(
             and int(current.get("number") or 0) == site_number - 1
             and not current.get("completed")
         ):
-            _apply_progress(
-                session,
-                int(current.get("global_number") or current["number"]),
-                current["label"],
-                reason="moved to next episode",
-            )
-            current["completed"] = True
-            if isinstance(session.get("link"), dict) and session["link"].get("pending"):
-                _persist_pending_link(session, quiet=True)
+            if not session.get("suppress_progress"):
+                _apply_progress(
+                    session,
+                    int(current.get("global_number") or current["number"]),
+                    current["label"],
+                    reason="moved to next episode",
+                )
+                current["completed"] = True
+                if isinstance(session.get("link"), dict) and session["link"].get("pending"):
+                    _persist_pending_link(session, quiet=True)
         session["current_unit"] = {
             "number": site_number,
             "global_number": global_number,
@@ -2812,6 +2887,7 @@ def _process_unit_page(
             and current.get("visibility_seen")
             and visible
             and can_mark
+            and not session.get("suppress_progress")
         ):
             _apply_progress(session, global_number, label, reason=reason)
             current["completed"] = True
@@ -2867,7 +2943,7 @@ def _process_unit_page(
                 completed = True
                 reason = "finished" if ended else f"{int(round((position / duration) * 100))}% watched"
                 break
-    if completed:
+    if completed and not session.get("suppress_progress"):
         _apply_progress(session, global_number, label, reason=reason)
         current["completed"] = True
         if isinstance(session.get("link"), dict) and session["link"].get("pending"):

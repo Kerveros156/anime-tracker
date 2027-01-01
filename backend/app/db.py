@@ -171,6 +171,44 @@ CREATE TABLE IF NOT EXISTS tracking_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tracking_events_entry ON tracking_events (entry_id, id);
+
+-- Phone/extension tracking.  Paired devices authenticate with a per-device
+-- bearer token; only its SHA-256 digest is stored.  Pairing codes are one-time,
+-- short-lived and stored hashed too.
+CREATE TABLE IF NOT EXISTS mobile_devices (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    revoked INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS mobile_pairing_codes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- Idempotency cache for phone observation batches.  A retried event gets the
+-- same response instead of applying progress twice.
+CREATE TABLE IF NOT EXISTS mobile_events (
+    event_id TEXT PRIMARY KEY,
+    device_id TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mobile_events_created ON mobile_events (created_at);
+
+-- Increased on undo so an offline completion captured before the undo cannot
+-- silently re-apply the old progress when the phone reconnects.
+CREATE TABLE IF NOT EXISTS tracking_progress_epochs (
+    entry_id INTEGER PRIMARY KEY REFERENCES media_entries(id) ON DELETE CASCADE,
+    epoch INTEGER NOT NULL DEFAULT 0
+);
 """
 
 DEFAULT_SETTINGS: dict[str, str] = {
@@ -181,6 +219,7 @@ DEFAULT_SETTINGS: dict[str, str] = {
     "separate_media_rankings": "0",
     "tracking_choice": "unset",
     "tracking_installed": "0",
+    "tracking_mobile_enabled": "0",
 }
 
 

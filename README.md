@@ -24,6 +24,40 @@ Turn on **Treat romance as a separate category** in **Settings → Rankings** fo
 
 To give **Anime**, **Manga**, and **Romance** their own numbered lists, turn on **Rank Anime and Manga separately**. Each list starts at #1.
 
+### Phone tracking (Android)
+
+Phone tracking is optional. It uses the same matching, progress, undo, and season handling as **Watch** / **Read** on the desktop, but runs from a Firefox on Android extension that sends observations to your PC. Your phone must be able to reach your PC.
+
+**1. Enable phone tracking on the PC**
+
+1. Open **Settings → Watch & Read tracking** and turn on tracking.
+2. In **Settings → Phone tracking**, choose **Enable phone tracking**. The app starts a separate phone API on port `8765` by default. It does not expose the desktop app API, and every phone request needs its own paired device token.
+3. Allow Python through Windows Firewall for **Private** networks if prompted, or add an inbound rule for TCP `8765` on your home network.
+
+**2. Install the extension on Android**
+
+The extension lives in [`mobile-extension/`](mobile-extension/). Package its files into an `.xpi` (the files must be at the zip root, next to `manifest.json`):
+
+```powershell
+Compress-Archive -Path mobile-extension\* -DestinationPath AnimeTrackerPhoneTracking.zip -Force
+Rename-Item AnimeTrackerPhoneTracking.zip AnimeTrackerPhoneTracking.xpi
+```
+
+These local builds are not signed yet. Firefox for Android only installs signed extensions from AMO by default, so use **Firefox Nightly** to install this file: tap the Firefox logo five times in **Settings → About Firefox Nightly** to unlock the hidden menu, then open **Settings → Install extension from file** and pick the saved `.xpi`. (If your build exposes `xpinstall.signatures.required` in `about:config`, set it to `false` first.) After installing, open the extension's **Options** page to pair it.
+
+**3. Connect and pair**
+
+Use one of the addresses shown under **Settings → Phone tracking**.
+
+- **Tailscale (recommended):** install Tailscale on the PC and phone and sign in to the same tailnet. Enter the PC's Tailscale address shown in Settings (for example `http://100.x.x.x:8765`). Tailscale encrypts the traffic between your devices. For HTTPS, you can instead run `tailscale serve --bg 8765` and use the `https://<machine>.<tailnet>.ts.net` URL in the extension.
+- **Plain home Wi-Fi (insecure fallback):** only on a trusted home network, enter the `http://192.168.x.x:8765` address shown in Settings. This connection is not encrypted, so do not use it on public or untrusted Wi-Fi.
+
+In **Settings → Phone tracking**, choose **Generate pairing code**, then enter the desktop URL, that one-time code (valid for 10 minutes), and an optional phone name in the extension's Options page and press **Pair**. The extension stores the device token in its own extension storage; pages never receive it.
+
+**Using it**
+
+Open AnimePahe or Weeb Central normally in Firefox and log in or complete Cloudflare checks yourself; the extension does not bypass either. It detects episodes/chapters, tracks video completion on AnimePahe, and marks a manga chapter only after you reach the end. A small **AT** chip on the page lets you mark the current episode/chapter manually or review progress. If the phone is offline, observations wait in the extension's queue and retry later. Pairings can be revoked at any time under **Settings → Phone tracking**; revoking a phone invalidates its token immediately. Removing **Watch & Read tracking** also deletes phone pairings, queued-event history, and progress epochs, while keeping your list and saved progress.
+
 ## Your data
 
 The Windows app stores its database at `%LOCALAPPDATA%\AnimeTracker\tracker.db`. When running from source, the database defaults to `tracker.db` in the project folder. Use **Settings → Export JSON backup** to save a copy of your list and settings.

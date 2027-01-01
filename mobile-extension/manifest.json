@@ -1,0 +1,43 @@
+{
+  "manifest_version": 2,
+  "name": "Anime Tracker Phone Tracking",
+  "short_name": "Anime Tracker",
+  "version": "1.2.4",
+  "description": "Track AnimePahe episodes and WeebCentral chapters on Android Firefox with your local Anime Tracker desktop app.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "phone-tracking@animetracker.local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "storage",
+    "tabs",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_title": "Anime Tracker",
+    "default_area": "navbar"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["video-frame.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

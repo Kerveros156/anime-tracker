@@ -167,6 +167,15 @@ export const api = {
   unlinkTracking: (entryId) => request(`/api/tracking/link/${entryId}`, { method: 'DELETE' }),
   undoTrackingEvent: (eventId) =>
     request(`/api/tracking/events/${eventId}/undo`, { method: 'POST' }),
+  getMobileTrackingStatus: (signal) => request('/api/tracking/mobile', { signal }),
+  setMobileTrackingEnabled: (enabled) =>
+    request('/api/tracking/mobile/feature', {
+      method: 'POST',
+      body: { action: enabled ? 'enable' : 'disable' },
+    }),
+  createMobilePairing: () => request('/api/tracking/mobile/pairing', { method: 'POST' }),
+  revokeMobileDevice: (deviceId) =>
+    request(`/api/tracking/mobile/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
 
   listEntries: (signal) => request('/api/entries', { signal }),
   listStatus: (signal) => request('/api/status', { signal }),
