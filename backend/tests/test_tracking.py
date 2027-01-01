@@ -78,18 +78,19 @@ WEEB_SERIES_KEY = "01J76XY7E9FNDZ1DBBM6PBJPFK"
 WEEB_SERIES_URL = f"https://weebcentral.com/series/{WEEB_SERIES_KEY}"
 
 
-def top_snapshot(url, facts, *, title="", visibility="visible", videos=None):
-    return [
-        {
-            "frameId": "top",
-            "top": True,
-            "href": url,
-            "title": title,
-            "visibility": visibility,
-            "videos": videos or [],
-            "facts": facts,
-        }
-    ]
+def top_snapshot(url, facts, *, title="", visibility="visible", videos=None, reader=None):
+    snapshot = {
+        "frameId": "top",
+        "top": True,
+        "href": url,
+        "title": title,
+        "visibility": visibility,
+        "videos": videos or [],
+        "facts": facts,
+    }
+    if reader is not None:
+        snapshot["reader"] = reader
+    return [snapshot]
 
 
 # ---------------------------------------------------------------------------
@@ -1494,6 +1495,119 @@ def test_manga_alias_search_episode_labelled_chapters_and_progress(
     assert links[0]["series_title"] == "My Bias Gets on the Last Train"
 
 
+def test_manga_progress_waits_for_chapter_end_then_marks_read(client, tracking_env, monkeypatch):
+    monkeypatch.setattr(tracking, "MANGA_LOOSE_DWELL_SECONDS", 0.0)
+    enable(client)
+    entry = add_entry(client, "One Piece", "MANGA", progress=0, total_units=1200)
+    client.post(
+        "/api/tracking/link",
+        json={"entry_id": entry["id"], "series_url": WEEB_SERIES_URL, "series_title": "One Piece"},
+    )
+    session_id = open_tracking(client, entry["id"])["active_session"]["id"]
+    observe(client, session_id)
+    units = [
+        {"url": f"https://weebcentral.com/chapters/CH{i:04d}", "number": i, "label": f"Chapter {i}"}
+        for i in range(1, 4)
+    ]
+    result = observe(
+        client,
+        session_id,
+        top_snapshot(
+            WEEB_SERIES_URL,
+            {
+                "series": {"key": WEEB_SERIES_KEY, "url": WEEB_SERIES_URL, "title": "One Piece"},
+                "unitsBusy": False,
+                "units": units,
+            },
+        ),
+    )
+    assert result["navigate"]["url"] == units[0]["url"]
+    chapter_url = units[0]["url"]
+    chapter_facts = {
+        "pageUnit": {
+            "number": 1,
+            "label": "Chapter 1",
+            "seriesKey": WEEB_SERIES_KEY,
+            "seriesUrl": WEEB_SERIES_URL,
+            "seriesTitle": "One Piece",
+        }
+    }
+
+    # Pages still loading: do not mark the chapter read just because it opened.
+    loading = top_snapshot(
+        chapter_url,
+        chapter_facts,
+        reader={"available": True, "ready": False, "atEnd": False, "scrolled": False, "short": False},
+    )
+    result = observe(client, session_id, loading)
+    assert result["session"]["progress"] == 0
+    assert "loading" in result["session"]["phase_text"].lower()
+    assert result["overlay"] is None
+
+    # Reader loaded but user is still near the start of the chapter.
+    reading = top_snapshot(
+        chapter_url,
+        chapter_facts,
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "short": False},
+    )
+    result = observe(client, session_id, reading)
+    assert result["session"]["progress"] == 0
+    assert result["overlay"] is None
+    assert "reach the end" in result["session"]["phase_text"].lower()
+
+    # Paged readers keep the chapter open only until the final page.
+    paged_mid = top_snapshot(
+        chapter_url,
+        chapter_facts,
+        reader={
+            "available": True,
+            "ready": True,
+            "atEnd": False,
+            "scrolled": True,
+            "short": False,
+            "mode": "paged",
+            "page": 2,
+            "maxPage": 33,
+        },
+    )
+    result = observe(client, session_id, paged_mid)
+    assert result["session"]["progress"] == 0
+    assert result["overlay"] is None
+    assert "final page" in result["session"]["phase_text"].lower()
+
+    # Reaching the bottom of the chapter marks it read and offers the next one.
+    at_end = top_snapshot(
+        chapter_url,
+        chapter_facts,
+        reader={"available": True, "ready": True, "atEnd": True, "scrolled": True, "short": False},
+    )
+    result = observe(client, session_id, at_end)
+    assert result["session"]["progress"] == 1
+    assert result["overlay"]["title"] == "Chapter 1 marked as read"
+    assert result["overlay"]["actions"][0]["id"] == "next_unit"
+    events = client.get("/api/tracking/status").json()["events"]
+    assert events[0]["detail"] == "Read Chapter 1 (finished chapter)"
+
+
+def test_manga_agent_reports_reader_progress_and_fullscreen_controls():
+    import tracking_browser
+
+    agent = tracking_browser.build_agent_js()
+    assert "collectReader" in agent
+    assert "#chapter-images" in agent
+    assert "readerEndHref" in agent
+    assert "window.addEventListener('scroll', scheduleSnapshot" in agent
+    assert "window.addEventListener('click', scheduleSnapshot" in agent
+    assert "max_page" in agent
+    assert "x-show" in agent
+    assert "visiblePages" in agent
+    assert "mode: 'paged'" in agent
+    assert "anime-tracker-fullscreen-host" in agent
+    assert "toggle_fullscreen" in agent
+    assert "exit_fullscreen" in agent
+    assert "ev.key === 'F11'" in agent
+
+
 def test_weebcentral_agent_parses_episode_labels_and_alias_queries():
     import tracking_browser
 
@@ -1721,6 +1835,24 @@ def test_worker_wakes_promptly_on_actions_snapshots_and_nav(tmp_path):
     agent = tracking_browser.build_agent_js()
     assert "DOMContentLoaded" in agent
     assert "setTimeout(tick, 180)" in agent
+
+    class FakeWindow:
+        def __init__(self):
+            self.toggles = 0
+
+        def toggle_fullscreen(self):
+            self.toggles += 1
+
+    window = FakeWindow()
+    browser._window = window
+    browser._handle_local_action({"action": "toggle_fullscreen"})
+    assert (window.toggles, browser._fullscreen) == (1, True)
+    browser._handle_local_action({"action": "exit_fullscreen"})
+    assert (window.toggles, browser._fullscreen) == (2, False)
+    browser._handle_local_action({"action": "exit_fullscreen"})
+    assert (window.toggles, browser._fullscreen) == (2, False)
+    browser._handle_local_action({"action": "toggle_fullscreen"})
+    assert (window.toggles, browser._fullscreen) == (3, True)
 
 
 def test_combined_page_multi_row_cumulative_numbering_maps_each_season(client, tracking_env):

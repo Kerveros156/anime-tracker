@@ -220,6 +220,22 @@ def test_update_check_ignores_same_or_older_release(client, monkeypatch):
     assert body["update_available"] is False
 
 
+def test_release_notes_use_standard_bullet_lines_without_install_footer():
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    notes_path = root / "release-notes" / f"v{config.APP_VERSION}.md"
+    assert notes_path.exists(), "curated patch notes are required for the current version"
+    lines = [line for line in notes_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert lines
+    assert all(re.match(r"^- (?:fixed|added) \S", line) for line in lines), lines
+    workflow = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "release-notes" in workflow
+    assert "Install (Windows)" not in workflow
+    assert "SHA-256:" not in workflow
+
+
 def test_update_check_handles_no_release_and_errors(client, monkeypatch):
     async def no_release():
         return {"__no_release__": True}, None, updates.CHECK_TTL

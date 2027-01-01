@@ -14,7 +14,7 @@ const POINTS = [
   {
     icon: BookOpen,
     title: 'Progress saves automatically — and stays fixable',
-    body: 'Anime saves when you reach about 90% or move to the next episode; manga saves shortly after a chapter opens. Opening and closing immediately may still count, but every automatic update can be undone from the app.',
+    body: 'Anime saves when you reach about 90% or move to the next episode; manga saves when you reach the end of a chapter. Every automatic update can be undone from the app. Press F11 or use the corner button for fullscreen.',
   },
   {
     icon: Trash2,

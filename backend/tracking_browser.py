@@ -34,6 +34,7 @@ from app import adblock, config  # noqa: E402
 logger = logging.getLogger("anime_tracker.tracking_browser")
 
 WINDOW_TITLE = "Anime Tracker - Watch / Read"
+_LOCAL_ACTIONS = {"toggle_fullscreen", "exit_fullscreen"}
 
 # Hosts that must never be blocked: the content sites, their image/reader CDNs
 # and common video host/player domains (plus media requests, filtered below).
@@ -243,6 +244,50 @@ AGENT_JS_TEMPLATE = r"""
     return true;
   };
   window.__atSetOverlay = renderOverlay;
+
+  // Always-available fullscreen control (hides the native title bar) plus
+  // F11 / Esc shortcuts.  The worker toggles the real pywebview window.
+  const ensureFullscreenButton = () => {
+    if (!inTop) return;
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
+    let host = document.getElementById('anime-tracker-fullscreen-host');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'anime-tracker-fullscreen-host';
+      host.style.cssText = 'position:fixed;z-index:2147483646;right:12px;top:12px;pointer-events:auto;';
+      parent.appendChild(host);
+    }
+    if (host.dataset.atReady === '1') return;
+    host.dataset.atReady = '1';
+    const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
+    root.innerHTML = '';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.title = 'Fullscreen (F11, Esc to exit)';
+    btn.setAttribute('aria-label', 'Toggle fullscreen');
+    btn.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>';
+    btn.style.cssText = 'display:flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:1.5px solid rgba(26,26,26,.35);border-radius:9px;background:rgba(255,253,248,.88);color:#172018;cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,.18);opacity:.72;transition:opacity .15s ease;';
+    btn.addEventListener('mouseenter', () => { btn.style.opacity = '1'; });
+    btn.addEventListener('mouseleave', () => { btn.style.opacity = '.72'; });
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      post({ type: 'action', action: 'toggle_fullscreen' });
+    });
+    root.appendChild(btn);
+  };
+  try {
+    window.addEventListener('keydown', (ev) => {
+      if (!inTop) return;
+      if (ev.key === 'F11') {
+        ev.preventDefault();
+        post({ type: 'action', action: 'toggle_fullscreen' });
+      } else if (ev.key === 'Escape') {
+        post({ type: 'action', action: 'exit_fullscreen' });
+      }
+    }, true);
+  } catch (e) {}
 
   // ---------------------------------------------------------------- facts
   let pageKey = '';
@@ -989,6 +1034,122 @@ AGENT_JS_TEMPLATE = r"""
     } catch (e) {}
   };
 
+  let readerEndHref = '';
+  const collectReader = () => {
+    if (!inTop) return null;
+    const docEl = document.documentElement;
+    if (!docEl) return null;
+    const vh = window.innerHeight || docEl.clientHeight || 0;
+    if (vh <= 0) return { available: true, ready: false, atEnd: false, scrolled: false, short: false, progress: 0, mode: 'strip' };
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const selectors = ['#chapter-images', '.chapter-images', '.reader-content', '#readerarea', '#reader', '.reading-content', '.chapter-content', '.entry-content', 'main article'];
+    let el = null;
+    for (const sel of selectors) {
+      let cand = null;
+      try { cand = document.querySelector(sel); } catch (e) { cand = null; }
+      if (!cand) continue;
+      const r = cand.getBoundingClientRect();
+      if (r.height >= Math.max(120, vh * 0.12)) { el = cand; break; }
+    }
+    if (!el) el = document.body || docEl;
+    let imgs = [];
+    try { imgs = Array.from(el.querySelectorAll('img')); } catch (e) { imgs = []; }
+    const textLen = String((el.innerText || el.textContent || '')).trim().length;
+    const pageReady = document.readyState === 'interactive' || document.readyState === 'complete';
+
+    // Paged readers show one page (or a two-page spread) at a time instead of
+    // a scrollable strip.  Detect them from page-marker attributes/hidden
+    // inputs and require the reader to actually advance to the final page.
+    let maxInput = null;
+    try { maxInput = document.getElementById('max_page') || el.querySelector('#max_page'); } catch (e) { maxInput = null; }
+    const parsedMax = maxInput ? parseInt(maxInput.value, 10) : NaN;
+    let pagedMax = Number.isFinite(parsedMax) && parsedMax > 0 ? parsedMax : 0;
+    let pagedCurrent = 0;
+    let pagedMarkers = false;
+    let maxSeen = 0;
+    let visiblePages = new Set();
+    try {
+      for (const node of Array.from(el.querySelectorAll('[x-show]'))) {
+        const attr = String(node.getAttribute('x-show') || '');
+        const m = attr.match(/\bpage\s*===?\s*(\d+)/);
+        if (!m) continue;
+        pagedMarkers = true;
+        const n = parseInt(m[1], 10);
+        if (n > maxSeen) maxSeen = n;
+        if (node.getClientRects().length > 0 && n > 0) visiblePages.add(n);
+      }
+    } catch (e) {}
+    if (!pagedMax && maxSeen > 0) pagedMax = maxSeen;
+    // Alpine reactive state is the most accurate source for page mode.  Fall
+    // back to the single visible page marker; if several markers are visible
+    // Alpine has not hidden the other pages yet, so the reader isn't ready.
+    try {
+      const root = (el.closest && el.closest('[x-data]')) || document.querySelector('[x-data="singlePageNavigation"]');
+      if (root && typeof Alpine !== 'undefined' && Alpine && typeof Alpine.$data === 'function') {
+        const data = Alpine.$data(root);
+        if (data) {
+          const p = parseInt(data.page, 10);
+          const m = parseInt(data.max_page, 10);
+          if (Number.isFinite(p) && p > 0) pagedCurrent = p;
+          if (Number.isFinite(m) && m > 0) pagedMax = m;
+        }
+      }
+    } catch (e) {}
+    if (!pagedCurrent && visiblePages.size === 1) pagedCurrent = Array.from(visiblePages)[0];
+    const paged = Boolean(pagedMarkers || (Number.isFinite(parsedMax) && parsedMax > 0));
+    if (paged) {
+      if (!pagedMax || !pagedCurrent) {
+        return { available: true, ready: false, atEnd: false, scrolled: false, short: false, progress: 0, mode: 'paged', page: pagedCurrent, maxPage: pagedMax };
+      }
+      const visibleImgs = imgs.filter((img) => {
+        try { return img.getClientRects().length > 0; } catch (e) { return false; }
+      });
+      const imagesReady = visibleImgs.length > 0 && visibleImgs.every((img) => img.complete);
+      const ready = pageReady && imagesReady;
+      const atEnd = ready && pagedCurrent >= pagedMax;
+      const scrolled = pagedCurrent > 1;
+      return {
+        available: true,
+        ready,
+        atEnd,
+        scrolled,
+        short: pagedMax <= 1,
+        progress: Number(Math.max(0, Math.min(1, pagedCurrent / pagedMax)).toFixed(3)),
+        mode: 'paged',
+        page: pagedCurrent,
+        maxPage: pagedMax,
+      };
+    }
+
+    const ready = pageReady && (imgs.length > 0 || textLen > 250);
+    if (!ready) return { available: true, ready: false, atEnd: false, scrolled: false, short: false, progress: 0, mode: 'strip' };
+    const rect = el.getBoundingClientRect();
+    const top = rect.top + scrollY;
+    const bottom = rect.bottom + scrollY;
+    const contentHeight = Math.max(0, bottom - top);
+    const scrollable = contentHeight > vh * 1.08;
+    const lastImg = imgs.length ? imgs[imgs.length - 1] : null;
+    const imagesReady = !lastImg || lastImg.complete;
+    const margin = Math.max(48, Math.min(180, vh * 0.15));
+    const reachedEnd = !scrollable || (scrollY + vh >= bottom - margin);
+    if (scrollable && reachedEnd && imagesReady) readerEndHref = location.href;
+    const atEnd = Boolean(reachedEnd && imagesReady && (scrollable ? readerEndHref === location.href : true));
+    const scrolled = scrollY > 24;
+    const span = Math.max(1, bottom - vh);
+    const progress = !scrollable ? 1 : Math.max(0, Math.min(1, scrollY / span));
+    return {
+      available: true,
+      ready: true,
+      atEnd,
+      scrolled,
+      short: !scrollable,
+      progress: Number(progress.toFixed(3)),
+      mode: 'strip',
+      contentHeight: Math.round(contentHeight),
+      scrollY: Math.round(scrollY),
+    };
+  };
+
   const snapshot = () => {
     try {
       const dbg = (() => {
@@ -1003,6 +1164,7 @@ AGENT_JS_TEMPLATE = r"""
         title: document.title,
         visibility: document.visibilityState || 'visible',
         videos: collectVideos(),
+        reader: collectReader(),
         factsVersion,
         dbg,
       };
@@ -1031,8 +1193,8 @@ AGENT_JS_TEMPLATE = r"""
       }
       if (inTop) {
         const adapter = adapterFor();
-        if (adapter === 'weebcentral') refreshWeebcentral();
-        else if (adapter === 'animepahe') refreshAnimepahe();
+        if (adapter === 'weebcentral') { refreshWeebcentral(); ensureFullscreenButton(); }
+        else if (adapter === 'animepahe') { refreshAnimepahe(); ensureFullscreenButton(); }
         else if (pageKey !== 'other') { pageKey = 'other'; setFacts({}); }
         if (detectChallenge() && !(facts && facts.challenge)) {
           facts = Object.assign({}, facts, { challenge: true });
@@ -1047,9 +1209,22 @@ AGENT_JS_TEMPLATE = r"""
   // much sooner than the regular poll; tick on load events and a couple of
   // early checkpoints so facts/actions reach the app without a full second of
   // dead time.  Calls are cheap and the host coalesces bursts.
+  let scrollSnapshotTimer = null;
+  const scheduleSnapshot = () => {
+    if (!inTop || scrollSnapshotTimer) return;
+    scrollSnapshotTimer = setTimeout(() => {
+      scrollSnapshotTimer = null;
+      snapshot();
+    }, 160);
+  };
   try {
     document.addEventListener('DOMContentLoaded', () => { tick(); setTimeout(tick, 180); });
     window.addEventListener('load', () => tick());
+    window.addEventListener('scroll', scheduleSnapshot, { passive: true });
+    window.addEventListener('resize', scheduleSnapshot);
+    window.addEventListener('click', scheduleSnapshot, true);
+    window.addEventListener('keydown', scheduleSnapshot, true);
+    document.addEventListener('load', scheduleSnapshot, true);
     setTimeout(tick, 180);
     setTimeout(tick, 480);
   } catch (e) {}
@@ -1133,6 +1308,7 @@ class ManagedBrowser:
         self._pending_flush = False
         self._fatal: str | None = None
         self._client = None
+        self._fullscreen = False
 
     # ------------------------------------------------------------- filters
     def _start_filter_refresh(self) -> None:
@@ -1452,13 +1628,14 @@ class ManagedBrowser:
                     if isinstance(v, dict)
                 )
                 self.log.info(
-                    "snapshot frame=%s top=%s href=%s title=%r videos=%d[%s] facts=%s dbg=%s",
+                    "snapshot frame=%s top=%s href=%s title=%r videos=%d[%s] reader=%s facts=%s dbg=%s",
                     str(data.get("frameId") or "")[:12],
                     bool(data.get("top")),
                     str(data.get("href") or "")[:120],
                     str(data.get("title") or "")[:80],
                     len(vids),
                     vid_text,
+                    json.dumps(data.get("reader") or {}),
                     ",".join(sorted((data.get("facts") or {}).keys())) if isinstance(data.get("facts"), dict) else "",
                     json.dumps(data.get("dbg") or {}),
                 )
@@ -1469,6 +1646,7 @@ class ManagedBrowser:
                     facts = data.get("facts") if isinstance(data.get("facts"), dict) else {}
                 else:
                     facts = previous.get("facts") if isinstance(previous.get("facts"), dict) else {}
+                reader = data.get("reader") if isinstance(data.get("reader"), dict) else None
                 snapshot = {
                     "frameId": frame_id,
                     "docId": str(data.get("docId") or ""),
@@ -1477,6 +1655,7 @@ class ManagedBrowser:
                     "title": str(data.get("title") or ""),
                     "visibility": str(data.get("visibility") or "visible"),
                     "videos": data.get("videos") if isinstance(data.get("videos"), list) else [],
+                    "reader": reader,
                     "facts": facts,
                     "ts": data.get("ts"),
                     "received": time.time(),
@@ -1511,6 +1690,7 @@ class ManagedBrowser:
                     "title": snap.get("title"),
                     "visibility": snap.get("visibility"),
                     "videos": snap.get("videos"),
+                    "reader": snap.get("reader"),
                     "facts": snap.get("facts") or {},
                     "ts": snap.get("ts"),
                     "blockedCount": blocked,
@@ -1523,6 +1703,28 @@ class ManagedBrowser:
             if self._actions:
                 return self._actions.pop(0)
         return None
+
+    def _handle_local_action(self, action_payload: dict) -> None:
+        """Handle window-only actions (fullscreen) without a backend round trip."""
+
+        action = str(action_payload.get("action") or "")
+        if action == "toggle_fullscreen":
+            want = not self._fullscreen
+        elif action == "exit_fullscreen":
+            want = False
+        else:
+            return
+        if want == self._fullscreen:
+            return
+        window = getattr(self, "_window", None)
+        if window is None:
+            return
+        try:
+            window.toggle_fullscreen()
+            self._fullscreen = want
+            self.log.info("Fullscreen %s", "enabled" if want else "disabled")
+        except Exception:
+            self.log.exception("Could not toggle fullscreen")
 
     # ------------------------------------------------------------- controls
     def _invoke(self, fn) -> None:
@@ -1670,6 +1872,9 @@ class ManagedBrowser:
                 if due:
                     self._pending_flush = False
                     action_payload = self._next_action()
+                    if action_payload and str(action_payload.get("action") or "") in _LOCAL_ACTIONS:
+                        self._handle_local_action(action_payload)
+                        action_payload = None
                     snapshots, blocked_now = self._current_snapshots()
                     last_observe = time.time()
                     last_blocked = blocked_now

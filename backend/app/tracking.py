@@ -1839,7 +1839,7 @@ def _apply_progress(
     detail = (
         f"Watched {unit_label} ({reason})"
         if session["media_type"] == "ANIME"
-        else f"Read {unit_label} (loose mode)"
+        else f"Read {unit_label} ({reason})"
     )
     if bool(updated.get("user_completed")) and not was_completed:
         detail += " — marked completed"
@@ -2776,21 +2776,44 @@ def _process_unit_page(
     if visible:
         current["visibility_seen"] = True
     session["page_unit"] = page_unit
+    reader = top.get("reader") if isinstance(top.get("reader"), dict) else None
+    reader_available = bool(reader and reader.get("available"))
+    reader_ready = bool(reader_available and reader.get("ready"))
+    reader_mode = str(reader.get("mode") or "") if reader else ""
     session["phase"] = "watching" if session["media_type"] == "ANIME" else "reading"
-    session["phase_text"] = (
-        f"Watching {label} — auto-saves when you finish or press next."
-        if session["media_type"] == "ANIME"
-        else f"Reading {label} — loose mode saves it as read shortly after it opens."
-    )
+    if session["media_type"] == "ANIME":
+        session["phase_text"] = f"Watching {label} — auto-saves when you finish or press next."
+    elif reader_available and not reader_ready:
+        session["phase_text"] = f"Reading {label} — loading pages."
+    elif reader_available and reader_mode == "paged":
+        session["phase_text"] = f"Reading {label} — saves when you reach the final page."
+    elif reader_available:
+        session["phase_text"] = f"Reading {label} — saves when you reach the end."
+    else:
+        session["phase_text"] = f"Reading {label} — saves shortly after it opens."
 
     if session["media_type"] == "MANGA":
+        dwell_done = now - float(current.get("first_seen") or now) >= MANGA_LOOSE_DWELL_SECONDS
+        if reader_available:
+            # Scroll-to-end detection: only mark the chapter read once the
+            # reader reports the end of the chapter (with loaded pages).  A
+            # chapter that fits on one screen still needs a short dwell so
+            # opening it doesn't count instantly.
+            at_end = bool(reader.get("ready") and reader.get("atEnd"))
+            scrolled = bool(reader.get("scrolled"))
+            can_mark = at_end and (scrolled or dwell_done)
+            reason = "finished chapter"
+        else:
+            # Unknown reader layout: fall back to the old loose-mode dwell.
+            can_mark = dwell_done
+            reason = "opened"
         if (
             not current.get("completed")
             and current.get("visibility_seen")
             and visible
-            and now - float(current.get("first_seen") or now) >= MANGA_LOOSE_DWELL_SECONDS
+            and can_mark
         ):
-            _apply_progress(session, global_number, label, reason="opened")
+            _apply_progress(session, global_number, label, reason=reason)
             current["completed"] = True
             if isinstance(session.get("link"), dict) and session["link"].get("pending"):
                 _persist_pending_link(session, quiet=True)
