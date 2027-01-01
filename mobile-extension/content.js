@@ -401,8 +401,11 @@
   let lastObserveState = '';
   let currentHrefKey = location.pathname + location.search;
   let currentReader = null;
+  let readerEndKey = '';
+  let readerEndSince = 0;
   const OBSERVE_MIN_GAP_MS = 900;
   const OBSERVE_IDLE_HEARTBEAT_MS = 3000;
+  const READER_END_DWELL_MS = 1600;
 
   function readerStateKey() {
     if (!currentReader || typeof currentReader !== 'object') return '';
@@ -411,6 +414,7 @@
       currentReader.ready ? 1 : 0,
       currentReader.atEnd ? 1 : 0,
       currentReader.scrolled ? 1 : 0,
+      currentReader.dwelled ? 1 : 0,
       currentReader.short ? 1 : 0,
       currentReader.container ? 1 : 0,
       currentReader.mode || '',
@@ -1353,6 +1357,19 @@
       }
       if (adapter) {
         currentReader = adapter === 'weebcentral' ? collectReader() : null;
+        if (currentReader && currentReader.ready && currentReader.atEnd) {
+          const endKey = location.pathname + location.search;
+          if (readerEndKey !== endKey || !readerEndSince) {
+            readerEndKey = endKey;
+            readerEndSince = now;
+          }
+          // Short/paged chapters cannot scroll; only count them after the
+          // reader stayed at the end long enough to be a real read.
+          currentReader.dwelled = now - readerEndSince >= READER_END_DWELL_MS;
+        } else {
+          readerEndKey = '';
+          readerEndSince = 0;
+        }
         sendObserve(false);
       }
     } catch (e) {}

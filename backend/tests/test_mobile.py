@@ -898,6 +898,107 @@ def test_manga_requires_reaching_chapter_end(client, mobile_client, mobile_env, 
     assert end["entry"]["completed"] is True
 
 
+def test_manga_short_chapter_waits_for_extensions_dwell_before_marking(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    entry = add_entry(client, "One Piece", "MANGA", total_units=100)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    setup_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH1"),
+        facts=weeb_chapter_facts(1),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    assert setup_res.json()["link_pending"] is True
+    action(mobile_client, token, action_id="confirm_candidate")
+
+    # A short chapter reports atEnd immediately, but the client marks dwelled
+    # only after the reader stayed at the end for long enough.
+    not_dwelled_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH1"),
+        facts=weeb_chapter_facts(1),
+        reader={
+            "available": True,
+            "ready": True,
+            "atEnd": True,
+            "scrolled": False,
+            "dwelled": False,
+            "short": True,
+            "mode": "strip",
+        },
+    )
+    assert not_dwelled_res.json()["entry"]["progress"] == 0
+
+    dwelled_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH1"),
+        facts=weeb_chapter_facts(1),
+        reader={
+            "available": True,
+            "ready": True,
+            "atEnd": True,
+            "scrolled": False,
+            "dwelled": True,
+            "short": True,
+            "mode": "strip",
+        },
+    )
+    assert dwelled_res.json()["entry"]["progress"] == 1
+    assert entries.get_entry(entry["id"])["progress"] == 1
+
+
+def test_undo_after_coalesced_progress_jump_steps_back_one(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    entry = add_entry(client, "One Piece", "MANGA", progress=3, total_units=24)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    setup_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH24"),
+        facts=weeb_chapter_facts(24),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    assert setup_res.json()["link_pending"] is True
+    confirmed = action(mobile_client, token, action_id="confirm_candidate").json()
+    assert confirmed["linked"] is True
+
+    # One coalesced observation carries "finished through chapter 24".
+    done_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH24"),
+        facts=weeb_chapter_facts(24),
+        reader={"available": True, "ready": True, "atEnd": True, "scrolled": True, "mode": "strip"},
+    )
+    done = done_res.json()
+    assert done["entry"]["progress"] == 24
+    assert done["entry"]["user_completed"] is True
+
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        progress_event = conn.execute(
+            "SELECT id, previous_progress, new_progress FROM tracking_events "
+            "WHERE entry_id = ? AND action = 'progress' ORDER BY id DESC LIMIT 1",
+            (entry["id"],),
+        ).fetchone()
+    assert progress_event[1] == 3
+    assert progress_event[2] == 24
+
+    # Undo decrements one unit (24 -> 23) instead of jumping back to 3.
+    undo = client.post(f"/api/tracking/events/{progress_event[0]}/undo")
+    assert undo.status_code == 200, undo.text
+    updated = entries.get_entry(entry["id"])
+    assert updated["progress"] == 23
+    assert updated["user_completed"] is False
+    assert tracking.progress_epoch(entry["id"]) == 1
+
+
 def test_anime_video_progress_and_season_absolute_numbering(
     client, mobile_client, mobile_env, monkeypatch
 ):

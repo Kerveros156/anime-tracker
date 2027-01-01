@@ -192,6 +192,113 @@ function attachVideos(tabId, expectedHref) {
   return snapshots.slice(0, 8);
 }
 
+function observationFacts(payload) {
+  return payload && payload.facts && typeof payload.facts === 'object' ? payload.facts : {};
+}
+
+function observationSeriesKey(payload) {
+  const facts = observationFacts(payload);
+  const unit = facts.pageUnit && typeof facts.pageUnit === 'object' ? facts.pageUnit : {};
+  const series = facts.series && typeof facts.series === 'object' ? facts.series : {};
+  let site = '';
+  try {
+    const host = new URL(String((payload && payload.href) || '')).hostname.toLowerCase();
+    if (/(^|\.)weebcentral\.com$/.test(host)) site = 'weeb';
+    else if (/(^|\.)animepahe\.[a-z]+$/.test(host)) site = 'anime';
+  } catch (e) {}
+  const raw = String(
+    unit.seriesKey || series.key || unit.seriesUrl || series.url || ''
+  ).trim().toLowerCase();
+  if (!site || !raw) return '';
+  return site + ':' + raw;
+}
+
+function observationUnitNumber(payload) {
+  const unit = observationFacts(payload).pageUnit;
+  if (!unit || typeof unit !== 'object') return NaN;
+  const number = Number(unit.number);
+  if (Number.isFinite(number)) return number;
+  const match = String(unit.label || unit.title || '').match(/([0-9]+(?:\.[0-9]+)?)/);
+  return match ? Number(match[1]) : NaN;
+}
+
+function isObservationCompletion(item) {
+  const payload = item && item.payload ? item.payload : {};
+  const reader = observationFacts(payload).reader;
+  if (
+    reader &&
+    typeof reader === 'object' &&
+    reader.available &&
+    reader.ready &&
+    reader.atEnd &&
+    (reader.scrolled || reader.dwelled)
+  ) {
+    return true;
+  }
+  const snapshots = Array.isArray(payload.snapshots) ? payload.snapshots : [];
+  for (const snapshot of snapshots) {
+    if (!snapshot || !Array.isArray(snapshot.videos)) continue;
+    for (const video of snapshot.videos) {
+      if (!video || typeof video !== 'object') continue;
+      const duration = Number(video.duration) || 0;
+      const position = Number(video.currentTime) || 0;
+      if (video.ended) return true;
+      if (duration > 0 && position >= duration * 0.9 && position >= 5) return true;
+    }
+  }
+  return false;
+}
+
+function observationMergeKey(item) {
+  if (!item || item.kind !== 'observe') return '';
+  const meta = item.meta && typeof item.meta === 'object' ? item.meta : {};
+  const tabId = meta.browserTabId === undefined || meta.browserTabId === null
+    ? String(meta.clientTabId || (item.payload && item.payload.tab_id) || '')
+    : String(meta.browserTabId);
+  if (!tabId) return '';
+  const series = observationSeriesKey(item.payload);
+  if (!series && isObservationCompletion(item)) return '';
+  return tabId + '|' + (series || 'page');
+}
+
+function coalesceObservationQueue(item) {
+  const mergeKey = observationMergeKey(item);
+  if (!mergeKey) return false;
+  let start = state.queue.length;
+  while (start > 0) {
+    if (observationMergeKey(state.queue[start - 1]) !== mergeKey) break;
+    start -= 1;
+  }
+  if (start === state.queue.length) return false;
+  const group = state.queue.splice(start);
+  const all = group.concat([item]);
+  let completion = null;
+  let completionNumber = NaN;
+  for (const candidate of all) {
+    if (!isObservationCompletion(candidate)) continue;
+    const number = observationUnitNumber(candidate.payload);
+    if (!completion) {
+      completion = candidate;
+      completionNumber = number;
+      continue;
+    }
+    if (Number.isFinite(number) && (!Number.isFinite(completionNumber) || number >= completionNumber)) {
+      completion = candidate;
+      completionNumber = number;
+    } else if (!Number.isFinite(number) && !Number.isFinite(completionNumber)) {
+      completion = candidate;
+    }
+  }
+  if (completion && completion !== item) {
+    // Send the last completed unit first, then the current page state (for
+    // example: "finished chapter 24" and "currently on chapter 25").
+    state.queue.push(completion, item);
+  } else {
+    state.queue.push(item);
+  }
+  return true;
+}
+
 async function enqueue(kind, payload, meta) {
   await loadState();
   const item = {
@@ -200,7 +307,8 @@ async function enqueue(kind, payload, meta) {
     meta: meta || {},
     queuedAt: Date.now(),
   };
-  state.queue.push(item);
+  const coalesced = kind === 'observe' && coalesceObservationQueue(item);
+  if (!coalesced) state.queue.push(item);
   if (state.queue.length > MAX_QUEUE) {
     state.queue.splice(0, state.queue.length - MAX_QUEUE);
   }
@@ -255,7 +363,10 @@ async function sendLoop() {
           auth: true,
           timeoutMs: 15000,
         });
-        state.queue.shift();
+        // The queue can coalesce while this request is in flight, so remove
+        // the exact item that was sent instead of blindly shifting the head.
+        const sentIndex = state.queue.indexOf(item);
+        if (sentIndex !== -1) state.queue.splice(sentIndex, 1);
         persistQueueSoon();
         retryDelayMs = 2000;
         setLastError('');
@@ -274,7 +385,8 @@ async function sendLoop() {
         if (status >= 400 && status < 500 && status !== 408 && status !== 425 && status !== 429) {
           // This event can never succeed (bad payload).  Drop it so the queue
           // does not get stuck, and tell the page what happened.
-          state.queue.shift();
+          const badIndex = state.queue.indexOf(item);
+          if (badIndex !== -1) state.queue.splice(badIndex, 1);
           persistQueueSoon();
           setLastError(message);
           notifyTab(item, null, { error: message });

@@ -1980,7 +1980,10 @@ def undo_event(event_id: int) -> dict[str, Any]:
         raise ValidationError(
             "Progress changed after this automatic update, so it can no longer be undone automatically."
         )
-    previous = max(0, int(row["previous_progress"] or 0))
+    # Undo steps progress back by one unit.  A coalesced offline catch-up
+    # (for example 3 -> 24) should undo to 23 instead of jumping back to the
+    # start of the batch, so the jump is not lost in one click.
+    previous = max(0, new_value - 1)
     with db_session() as conn:
         conn.execute(
             "UPDATE tracking_events SET undone = 1 WHERE id = ?", (int(row["id"]),)
@@ -2894,7 +2897,8 @@ def _process_unit_page(
             # opening it doesn't count instantly.
             at_end = bool(reader.get("ready") and reader.get("atEnd"))
             scrolled = bool(reader.get("scrolled"))
-            can_mark = at_end and (scrolled or dwell_done)
+            dwelled = bool(reader.get("dwelled"))
+            can_mark = at_end and (scrolled or dwelled or dwell_done)
             reason = "finished chapter"
         else:
             # Unknown reader layout: fall back to the old loose-mode dwell.
