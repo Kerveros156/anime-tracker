@@ -779,8 +779,26 @@ def _rank_mobile_entries(
     return ranked
 
 
+def _series_kind(source: str) -> str:
+    return "anime" if source == tracking.ANIME_SOURCE else "manga"
+
+
+def _add_entry_action(series: dict[str, Any], source: str, *, primary: bool) -> dict[str, Any]:
+    title = tracking._clean_site_title(series.get("title") or "") or "this series"
+    return {
+        "id": "add_entry",
+        "value": None,
+        "label": f"Add “{title}” as new {_series_kind(source)}",
+        "primary": primary,
+    }
+
+
 def _choice_overlay(
-    series: dict[str, Any], ranked: list[dict[str, Any]], *, rejected: bool = False
+    series: dict[str, Any],
+    ranked: list[dict[str, Any]],
+    source: str,
+    *,
+    rejected: bool = False,
 ) -> dict[str, Any]:
     actions: list[dict[str, Any]] = []
     for index, item in enumerate(ranked[:5]):
@@ -794,11 +812,13 @@ def _choice_overlay(
                 "primary": index == 0,
             }
         )
+    actions.append(_add_entry_action(series, source, primary=False))
     actions.append({"id": "dismiss", "label": "Not now", "primary": False})
     title = "Which list title is this?"
     body = (
         f"Found “{series.get('title') or series['key']}” on the site. "
-        "Pick the matching title from your list once — it will be remembered."
+        "Pick the matching title from your list once — it will be remembered. "
+        "Nothing fit? Add it to your list here."
     )
     if rejected:
         title = "Pick the right title"
@@ -812,18 +832,24 @@ def _choice_overlay(
     }
 
 
-def _unmatched_overlay(series: dict[str, Any], ranked: list[dict[str, Any]]) -> dict[str, Any]:
+def _unmatched_overlay(
+    series: dict[str, Any], ranked: list[dict[str, Any]], source: str
+) -> dict[str, Any]:
     if ranked:
-        return _choice_overlay(series, ranked)
+        return _choice_overlay(series, ranked, source)
+    kind = _series_kind(source)
     return {
         "id": f"mobile-unmatched:{series['key']}",
         "tone": "warn",
         "title": "Not in your list yet",
         "body": (
-            f"“{series.get('title') or series['key']}” is not matched to a title in Anime Tracker. "
-            "Add it to your list (with the matching title) and reopen this page to track it."
+            f"Found “{series.get('title') or series['key']}” on the site, but it is not in your list. "
+            f"Add it as a new {kind} to start tracking it from this page."
         ),
-        "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+        "actions": [
+            _add_entry_action(series, source, primary=True),
+            {"id": "dismiss", "label": "Not now", "primary": False},
+        ],
     }
 
 
@@ -877,7 +903,7 @@ def _resolve_mobile_session(
     ranked = _rank_mobile_entries(source, series, excluded=excluded)
     if not ranked:
         context["choices"] = []
-        overlay = _unmatched_overlay(series, ranked)
+        overlay = _unmatched_overlay(series, ranked, source)
         context["last_overlay"] = overlay
         if context.get("dismissed_choice_for") == series["key"] and not force_choice:
             return None, None
@@ -923,7 +949,7 @@ def _resolve_mobile_session(
         return session, None
 
     context["choices"] = [item["entry_id"] for item in ranked[:5]]
-    overlay = _choice_overlay(series, ranked, rejected=force_choice)
+    overlay = _choice_overlay(series, ranked, source, rejected=force_choice)
     context["last_overlay"] = overlay
     if context.get("dismissed_choice_for") == series["key"] and not force_choice:
         return None, None
@@ -1285,6 +1311,78 @@ def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]
             stale=stale,
         )
 
+    if action == "add_entry":
+        series = context.get("series")
+        source = context.get("source")
+        if not isinstance(series, dict) or not source or not series.get("url"):
+            return _response(
+                event_id=req.event_id,
+                ok=False,
+                overlay={
+                    "id": "mobile-stale-page",
+                    "tone": "warn",
+                    "title": "Reload the page",
+                    "body": "The site page changed before it could be added. Reload and try again.",
+                    "actions": [{"id": "dismiss", "label": "OK", "primary": True}],
+                },
+            )
+        expected_type = "ANIME" if source == tracking.ANIME_SOURCE else "MANGA"
+        title = tracking._clean_site_title(series.get("title") or "")
+        if not title:
+            title = tracking._clean_site_title(series.get("key") or "") or "Untitled"
+        entry = None
+        linked = _find_linked_entry(source, str(series.get("key") or ""), str(series.get("url") or ""))
+        if linked is not None:
+            try:
+                existing = entries.get_entry(int(linked[0]))
+            except NotFoundError:
+                existing = None
+            if existing is not None and existing.get("media_type") == expected_type:
+                entry = existing
+        if entry is None:
+            entry = entries.add_manual_entry({"title": title, "media_type": expected_type})
+        entry_id = int(entry["id"])
+        session = _build_mobile_session(
+            device_id,
+            req.tab_id,
+            entry,
+            source,
+            confirmed_link=(series["url"], title, None),
+        )
+        session["revision"] = int(session.get("revision") or 0) + 1
+        session["phase"] = "linked"
+        session["phase_text"] = "Added to your list. Tracking this page."
+        session["overlay"] = None
+        _SESSIONS[key] = session
+        context["choices"] = []
+        context["last_overlay"] = None
+        context["dismissed_choice_for"] = None
+        tracking._show_toast(
+            session,
+            f"Added ?{entry.get('title') or title}?",
+            f"Saved as a new {_series_kind(source)} and linked to this site page.",
+            3600,
+        )
+        obs = context.get("last_observe")
+        epoch = tracking.progress_epoch(entry_id)
+        stale = False
+        if isinstance(obs, dict):
+            client_epoch = _epochs_for_request(req.epochs, entry_id)
+            stale = bool(client_epoch < epoch)
+            _process_session_observation(
+                session, obs, client_epoch=client_epoch, current_epoch=epoch
+            )
+        entry, epoch, _ = _sync_session_from_entry(session)
+        if entry is None:
+            return _response(event_id=req.event_id, ok=False, message="Entry was removed.")
+        return _response(
+            event_id=req.event_id,
+            session=session,
+            entry=entry,
+            epoch=epoch,
+            stale=stale,
+        )
+
     if action == "reject_candidate":
         if session is not None and isinstance(session.get("link"), dict) and session["link"].get("pending"):
             link = session["link"]
@@ -1303,9 +1401,9 @@ def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]
                 ranked = _rank_mobile_entries(source, series, excluded=rejected)
                 context["choices"] = [item["entry_id"] for item in ranked[:5]]
                 overlay = (
-                    _choice_overlay(series, ranked, rejected=True)
+                    _choice_overlay(series, ranked, source, rejected=True)
                     if ranked
-                    else _unmatched_overlay(series, [])
+                    else _unmatched_overlay(series, [], source)
                 )
                 return _response(event_id=req.event_id, overlay=overlay)
         return _response(event_id=req.event_id, overlay=None)

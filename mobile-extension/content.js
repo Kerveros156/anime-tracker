@@ -14,7 +14,7 @@
   // This script is injected on every site so rotating AnimePahe domains work;
   // leave unrelated pages completely untouched.
   const pageHost = location.hostname.toLowerCase();
-  if (!/(^|\\.)weebcentral\\.com$/.test(pageHost) && !/(^|\\.)animepahe\\.[a-z]+$/.test(pageHost)) {
+  if (!/(^|\.)weebcentral\.com$/.test(pageHost) && !/(^|\.)animepahe\.[a-z]+$/.test(pageHost)) {
     return;
   }
 

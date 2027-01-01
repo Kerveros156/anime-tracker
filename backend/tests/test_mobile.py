@@ -520,6 +520,81 @@ def test_explicit_next_unit_action_returns_navigation(
     assert nxt["navigate"] == weeb_chapter_url("CH2")
 
 
+def test_unmatched_series_can_be_added_as_new_entry_and_tracked(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    add_entry(client, "One Piece", "MANGA", total_units=100)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "NEWMANGAKEY0000000000000000"
+    title = "Brand New Manga"
+    chapter_url = weeb_chapter_url("NEWCH1")
+
+    first_res, _ = observe(
+        mobile_client,
+        token,
+        href=chapter_url,
+        facts=weeb_chapter_facts(1, title=title, key=key),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    first = first_res.json()
+    assert first["tracked"] is False
+    assert first["overlay"]["title"] == "Which list title is this?"
+    action_ids = [item["id"] for item in first["overlay"]["actions"]]
+    assert "add_entry" in action_ids
+    assert any("new manga" in item["label"].lower() for item in first["overlay"]["actions"])
+
+    added = action(mobile_client, token, action_id="add_entry").json()
+    assert added["ok"] is True
+    assert added["tracked"] is True
+    assert added["linked"] is True
+    new_entry = entries.get_entry(added["entry_id"])
+    assert new_entry["title"] == title
+    assert new_entry["media_type"] == "MANGA"
+    assert new_entry["progress"] == 0
+    link = tracking.get_link(new_entry["id"])
+    assert link is not None and link["source"] == "weebcentral"
+    assert link["series_key"] == key
+
+    done_res, _ = observe(
+        mobile_client,
+        token,
+        href=chapter_url,
+        facts=weeb_chapter_facts(1, title=title, key=key),
+        reader={"available": True, "ready": True, "atEnd": True, "scrolled": True, "mode": "strip"},
+    )
+    done = done_res.json()
+    assert done["tracked"] is True
+    assert done["entry_id"] == new_entry["id"]
+    assert done["entry"]["progress"] == 1
+
+
+def test_unmatched_only_series_offers_add_new_action(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    # No list entries at all -> the "not in your list" overlay still lets the
+    # phone add the series straight from the site page.
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "SOLONEWMANGA000000000000000"
+    res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("SOLO1"),
+        facts=weeb_chapter_facts(4, title="Solo Manga", key=key),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    payload = res.json()
+    assert payload["tracked"] is False
+    assert payload["overlay"]["title"] == "Not in your list yet"
+    assert payload["overlay"]["actions"][0]["id"] == "add_entry"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    assert added["ok"] is True and added["linked"] is True
+    created = entries.get_entry(added["entry_id"])
+    assert created["title"] == "Solo Manga"
+    assert created["media_type"] == "MANGA"
+
+
 def test_undo_epoch_rejects_stale_queued_observation(client, mobile_client, mobile_env, monkeypatch):
     enable_mobile(client, monkeypatch)
     entry = add_entry(client, "One Piece", "MANGA", total_units=100)
