@@ -595,6 +595,120 @@ def test_unmatched_only_series_offers_add_new_action(
     assert created["media_type"] == "MANGA"
 
 
+def test_add_entry_stores_cover_latest_chapter_and_site_status(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "SOLORAGNAROK000000000000000"
+    title = "Solo Leveling: Ragnarok"
+    chapter_url = weeb_chapter_url("SOLO6")
+    facts = weeb_chapter_facts(6, title=title, key=key)
+    facts["seriesMeta"] = {
+        "cover": "https://cdn.example.test/covers/solo-ragnarok.jpg",
+        "latestUnit": 57,
+        "status": "RELEASING",
+    }
+    res, _ = observe(
+        mobile_client,
+        token,
+        href=chapter_url,
+        facts=facts,
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    assert added["ok"] is True and added["linked"] is True
+    created = entries.get_entry(added["entry_id"])
+    assert created["title"] == title
+    assert created["cover_image"] == "https://cdn.example.test/covers/solo-ragnarok.jpg"
+    assert created["latest_aired_unit"] == 57
+    assert created["total_units"] is None
+    assert created["status"] == "RELEASING"
+    assert created["progress"] == 0
+
+    done_res, _ = observe(
+        mobile_client,
+        token,
+        href=chapter_url,
+        facts=facts,
+        reader={"available": True, "ready": True, "atEnd": True, "scrolled": True, "mode": "strip"},
+    )
+    done = done_res.json()
+    assert done["entry"]["progress"] == 6
+    assert done["entry"]["total_units"] is None
+    assert entries.get_entry(added["entry_id"])["latest_aired_unit"] == 57
+
+
+def test_add_entry_falls_back_to_units_and_enriches_linked_entry(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "UNITFALLBACK000000000000000"
+    series_url = f"https://weebcentral.com/series/{key}"
+    facts = {
+        "series": {"key": key, "url": series_url, "title": "Units Manga"},
+        "unitsBusy": False,
+        "units": [
+            {"url": weeb_chapter_url("U1"), "number": 1, "label": "Chapter 1"},
+            {"url": weeb_chapter_url("U2"), "number": 2, "label": "Chapter 2"},
+            {"url": weeb_chapter_url("U65"), "number": 6.5, "label": "Chapter 6.5"},
+            {"url": weeb_chapter_url("U7"), "number": 7, "label": "Chapter 7"},
+        ],
+    }
+    res, _ = observe(mobile_client, token, href=series_url, facts=facts)
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    created = entries.get_entry(added["entry_id"])
+    assert created["latest_aired_unit"] == 7
+    assert created["total_units"] is None
+
+    # An existing linked entry missing cover art/chapter info is filled from
+    # later site metadata without lowering a higher known chapter count.
+    existing = add_entry(client, "Old Manga", "MANGA", total_units=None)
+    old_key = "OLDMOBILEENTRY0000000000000"
+    old_series_url = f"https://weebcentral.com/series/{old_key}"
+    first_res, _ = observe(
+        mobile_client,
+        token,
+        tab_id="tab-old",
+        href=old_series_url,
+        facts={
+            "series": {"key": old_key, "url": old_series_url, "title": "Old Manga"},
+            "unitsBusy": False,
+            "units": [],
+        },
+    )
+    assert first_res.json()["overlay"]["title"] == "Is this the right series?"
+    action(mobile_client, token, tab_id="tab-old", action_id="confirm_candidate")
+
+    meta_facts = {
+        "series": {"key": old_key, "url": old_series_url, "title": "Old Manga"},
+        "seriesMeta": {
+            "cover": "https://cdn.example.test/covers/old-manga.jpg",
+            "latestUnit": 42,
+            "status": "RELEASING",
+        },
+        "units": [],
+    }
+    observe(mobile_client, token, tab_id="tab-old", href=old_series_url, facts=meta_facts)
+    enriched = entries.get_entry(existing["id"])
+    assert enriched["cover_image"] == "https://cdn.example.test/covers/old-manga.jpg"
+    assert enriched["latest_aired_unit"] == 42
+    assert enriched["status"] == "RELEASING"
+
+    lower_facts = dict(meta_facts)
+    lower_facts["seriesMeta"] = {
+        "cover": "https://cdn.example.test/covers/other.jpg",
+        "latestUnit": 40,
+    }
+    observe(mobile_client, token, tab_id="tab-old", href=old_series_url, facts=lower_facts)
+    still = entries.get_entry(existing["id"])
+    assert still["cover_image"] == "https://cdn.example.test/covers/old-manga.jpg"
+    assert still["latest_aired_unit"] == 42
+
+
 def test_undo_epoch_rejects_stale_queued_observation(client, mobile_client, mobile_env, monkeypatch):
     enable_mobile(client, monkeypatch)
     entry = add_entry(client, "One Piece", "MANGA", total_units=100)

@@ -523,6 +523,97 @@ def _epochs_for_request(req_epochs: dict[str, int] | Any, entry_id: int) -> int:
     return 0
 
 
+_SERIES_STATUS_ALIASES = {
+    "ONGOING": "RELEASING",
+    "PUBLISHING": "RELEASING",
+    "CURRENTLY PUBLISHING": "RELEASING",
+    "AIRING": "RELEASING",
+    "COMPLETED": "FINISHED",
+    "COMPLETE": "FINISHED",
+    "ENDED": "FINISHED",
+    "ON HOLD": "HIATUS",
+    "PAUSED": "HIATUS",
+    "CANCELED": "CANCELLED",
+    "DROPPED": "CANCELLED",
+    "UPCOMING": "NOT_YET_RELEASED",
+    "ANNOUNCED": "NOT_YET_RELEASED",
+    "NOT YET RELEASED": "NOT_YET_RELEASED",
+}
+
+
+def _clean_cover_url(value: Any) -> str:
+    url = str(value or "").strip()
+    if not url or len(url) > 2000:
+        return ""
+    if not (url.lower().startswith("http://") or url.lower().startswith("https://")):
+        return ""
+    return url
+
+
+def _positive_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _clean_series_status(value: Any) -> str:
+    text = " ".join(str(value or "").replace("_", " ").split()).upper()
+    if not text:
+        return ""
+    canonical = text.replace(" ", "_")
+    if canonical in entries.STATUSES:
+        return canonical
+    return _SERIES_STATUS_ALIASES.get(text, "")
+
+
+def _latest_unit_from_facts(facts: dict[str, Any]) -> int | None:
+    units = facts.get("units") if isinstance(facts.get("units"), list) else []
+    best = 0
+    for raw in units:
+        if not isinstance(raw, dict):
+            continue
+        number = tracking._unit_number_from(
+            raw.get("number"), raw.get("label"), raw.get("title")
+        )
+        if number is not None and number > best:
+            best = number
+    return best or None
+
+
+def _series_metadata(
+    facts: dict[str, Any], series: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    meta = facts.get("seriesMeta") if isinstance(facts.get("seriesMeta"), dict) else {}
+    series = series if isinstance(series, dict) else {}
+    cover = _clean_cover_url(
+        meta.get("cover")
+        or meta.get("coverImage")
+        or meta.get("cover_image")
+        or series.get("cover_image")
+        or series.get("cover")
+    )
+    latest = None
+    for candidate in (
+        meta.get("latestUnit"),
+        meta.get("latest_unit"),
+        meta.get("latest"),
+        meta.get("chapterCount"),
+        series.get("latest_aired_unit"),
+        series.get("latestUnit"),
+    ):
+        latest = _positive_int(candidate)
+        if latest is not None:
+            break
+    if latest is None:
+        latest = _latest_unit_from_facts(facts)
+    status = _clean_series_status(meta.get("status") or series.get("status"))
+    return {"cover_image": cover, "latest_aired_unit": latest, "status": status}
+
+
 def _observed_series(source: str, facts: dict[str, Any]) -> dict[str, Any] | None:
     series = facts.get("series") if isinstance(facts.get("series"), dict) else None
     page_unit = facts.get("pageUnit") if isinstance(facts.get("pageUnit"), dict) else None
@@ -548,7 +639,57 @@ def _observed_series(source: str, facts: dict[str, Any]) -> dict[str, Any] | Non
         title = tracking._clean_site_title(page_unit.get("seriesTitle") or "")
     if not key or not url:
         return None
-    return {"key": key, "url": url, "title": title}
+    result: dict[str, Any] = {"key": key, "url": url, "title": title}
+    meta = _series_metadata(facts, series)
+    if meta["cover_image"]:
+        result["cover_image"] = meta["cover_image"]
+    if meta["latest_aired_unit"]:
+        result["latest_aired_unit"] = meta["latest_aired_unit"]
+    if meta["status"]:
+        result["status"] = meta["status"]
+    return result
+
+
+def _enrich_entry_from_series(
+    entry_id: int, series: dict[str, Any] | None, facts: dict[str, Any]
+) -> dict[str, Any] | None:
+    try:
+        entry = entries.get_entry(int(entry_id))
+    except NotFoundError:
+        return None
+    if not isinstance(series, dict):
+        series = {}
+    meta = _series_metadata(facts, series)
+    updates: dict[str, Any] = {}
+    cover = meta["cover_image"]
+    missing_cover = not str(entry.get("cover_image") or "").strip()
+    current_latest = _positive_int(entry.get("latest_aired_unit")) or 0
+    if cover and missing_cover:
+        updates["cover_image"] = cover
+    latest = meta["latest_aired_unit"]
+    if latest:
+        total = entry.get("total_units")
+        if isinstance(total, int) and total > 0:
+            latest = min(latest, total)
+        if latest > current_latest:
+            updates["latest_aired_unit"] = latest
+    # Entries created by older mobile builds only had the default FINISHED
+    # status and no cover/chapter metadata.  Repair that once when the first
+    # site metadata arrives; later desktop status edits are left alone.
+    if (
+        missing_cover
+        and current_latest == 0
+        and meta["status"]
+        and str(entry.get("status") or "").upper() == "FINISHED"
+    ):
+        updates["status"] = meta["status"]
+    if not updates:
+        return entry
+    try:
+        return entries.update_entry(int(entry_id), updates)
+    except AppError:
+        logger.exception("Could not enrich mobile-added entry %s from site metadata", entry_id)
+        return entry
 
 
 def _find_linked_entry(source: str, series_key: str, series_url: str) -> tuple[int, int | None] | None:
@@ -1187,6 +1328,13 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
         if session is None:
             return _response(event_id=req.event_id, overlay=choice_overlay)
 
+    if (
+        series is not None
+        and isinstance(session.get("link"), dict)
+        and not session["link"].get("pending")
+    ):
+        _enrich_entry_from_series(int(session["entry_id"]), series, facts)
+
     entry, epoch, _ = _sync_session_from_entry(session)
     if entry is None:
         _SESSIONS.pop(key, None)
@@ -1339,8 +1487,26 @@ def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]
                 existing = None
             if existing is not None and existing.get("media_type") == expected_type:
                 entry = existing
+        obs = context.get("last_observe")
+        obs_facts = (
+            obs.get("facts")
+            if isinstance(obs, dict) and isinstance(obs.get("facts"), dict)
+            else {}
+        )
+        meta = _series_metadata(obs_facts, series)
         if entry is None:
-            entry = entries.add_manual_entry({"title": title, "media_type": expected_type})
+            payload: dict[str, Any] = {"title": title, "media_type": expected_type}
+            if meta["cover_image"]:
+                payload["cover_image"] = meta["cover_image"]
+            if meta["latest_aired_unit"]:
+                payload["latest_aired_unit"] = meta["latest_aired_unit"]
+            if meta["status"]:
+                payload["status"] = meta["status"]
+            entry = entries.add_manual_entry(payload)
+        else:
+            enriched = _enrich_entry_from_series(int(entry["id"]), series, obs_facts)
+            if enriched is not None:
+                entry = enriched
         entry_id = int(entry["id"])
         session = _build_mobile_session(
             device_id,
@@ -1363,7 +1529,6 @@ def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]
             f"Saved as a new {_series_kind(source)} and linked to this site page.",
             3600,
         )
-        obs = context.get("last_observe")
         epoch = tracking.progress_epoch(entry_id)
         stale = False
         if isinstance(obs, dict):

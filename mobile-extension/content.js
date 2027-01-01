@@ -34,6 +34,116 @@
   const cleanTitle = (s) => norm(s).replace(/^(?:official|read first|read last|premium)\s+/i, '').trim();
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  function absoluteUrl(raw, base) {
+    const value = String(raw || '').trim();
+    if (!value) return '';
+    try {
+      const url = new URL(value, base || location.origin);
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+    } catch (e) {}
+    return '';
+  }
+
+  function isBadImageUrl(raw, alt) {
+    const s = String((raw || '') + ' ' + (alt || '')).toLowerCase();
+    return /logo|favicon|icon|avatar|sprite|spinner|loading|badge/.test(s);
+  }
+
+  function extractCoverImage(root, base) {
+    if (!root) return '';
+    const metaSelectors = [
+      'meta[property="og:image"]',
+      'meta[name="og:image"]',
+      'meta[name="twitter:image"]',
+      'meta[property="twitter:image"]',
+    ];
+    for (const sel of metaSelectors) {
+      let el = null;
+      try { el = root.querySelector(sel); } catch (e) { el = null; }
+      const raw = el && (el.getAttribute('content') || el.content);
+      if (!raw || isBadImageUrl(raw, '')) continue;
+      const abs = absoluteUrl(raw, base);
+      if (abs) return abs;
+    }
+    const imgSelectors = [
+      '.anime-poster img', '.poster img', '.anime-cover img', '.cover img',
+      'img.poster', 'img.anime-poster', 'img.cover',
+      'img[src*="/posters/"]', 'img[data-src*="/posters/"]',
+      'img[src*="/cover"]', 'img[data-src*="/cover"]',
+      'main img', 'article img',
+    ];
+    for (const sel of imgSelectors) {
+      let imgs = [];
+      try { imgs = Array.from(root.querySelectorAll(sel)); } catch (e) { imgs = []; }
+      for (const img of imgs) {
+        const raw = img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
+        const alt = img.getAttribute('alt') || '';
+        if (!raw || isBadImageUrl(raw, alt)) continue;
+        const abs = absoluteUrl(raw, base);
+        if (abs) return abs;
+      }
+    }
+    return '';
+  }
+
+  function mapSiteStatus(value) {
+    const text = norm(String(value || '')).replace(/_/g, ' ').toLowerCase();
+    if (!text) return '';
+    if (text === 'releasing' || text === 'finished' || text === 'hiatus' || text === 'cancelled' || text === 'not yet released') {
+      return text.toUpperCase().replace(/ /g, '_');
+    }
+    if (/\b(ongoing|publishing|airing|currently publishing|releasing)\b/.test(text)) return 'RELEASING';
+    if (/\b(completed?|finished|ended|complete)\b/.test(text)) return 'FINISHED';
+    if (/\b(hiatus|on hold|paused)\b/.test(text)) return 'HIATUS';
+    if (/\b(cancelled|canceled|dropped|discontinued)\b/.test(text)) return 'CANCELLED';
+    if (/\b(not yet released|upcoming|announced)\b/.test(text)) return 'NOT_YET_RELEASED';
+    return '';
+  }
+
+  function statusFromText(root) {
+    if (!root) return '';
+    let text = '';
+    try { text = norm((root.body ? root.body.textContent : root.textContent) || ''); } catch (e) { text = ''; }
+    if (!text) return '';
+    const m = text.match(/\bstatus\s*[:\-]\s*(not yet released|currently publishing|ongoing|publishing|completed|complete|finished|ended|airing|hiatus|on hold|paused|cancelled|canceled|dropped|upcoming|announced)/i);
+    return m ? mapSiteStatus(m[1]) : '';
+  }
+
+  function extractSiteStatus(root, base) {
+    if (!root) return '';
+    try {
+      const links = Array.from(root.querySelectorAll('a[href*="included_status="]'));
+      for (const a of links) {
+        try {
+          const url = new URL(a.getAttribute('href') || '', base || location.origin);
+          const mapped = mapSiteStatus(url.searchParams.get('included_status') || '');
+          if (mapped) return mapped;
+        } catch (e) {}
+      }
+    } catch (e) {}
+    return statusFromText(root);
+  }
+
+  function latestUnitNumber(units) {
+    let max = 0;
+    for (const unit of units || []) {
+      const n = Number(unit && unit.number);
+      if (Number.isFinite(n) && n > 0) max = Math.max(max, Math.floor(n));
+    }
+    return max || null;
+  }
+
+  function mergeSeriesMeta() {
+    const out = {};
+    for (const meta of arguments) {
+      if (!meta || typeof meta !== 'object') continue;
+      if (!out.cover && meta.cover) out.cover = meta.cover;
+      if (!out.status && meta.status) out.status = meta.status;
+      if (!out.latestUnit && meta.latestUnit) out.latestUnit = meta.latestUnit;
+    }
+    return out;
+  }
+
   function runtimeSend(message) {
     try {
       return browser.runtime.sendMessage(message).catch(() => null);
@@ -366,6 +476,12 @@
   let latestWeebSeries = null;
   let latestAnimeSeries = null;
   let autoLoadKey = '';
+  const weebMetaResolved = new Map();
+  const weebMetaPending = new Map();
+  const weebMetaWatched = new Set();
+  const animeMetaResolved = new Map();
+  const animeMetaPending = new Map();
+  const animeMetaWatched = new Set();
 
   function setFacts(next) {
     const obj = next || {};
@@ -400,6 +516,43 @@
       out.push({ url, number: num, label: 'Chapter ' + m[1] });
     }
     return out;
+  }
+
+  function weebMetaFromDoc(doc, base) {
+    const meta = {};
+    const cover = extractCoverImage(doc, base);
+    if (cover) meta.cover = cover;
+    const status = extractSiteStatus(doc, base);
+    if (status) meta.status = status;
+    return meta;
+  }
+
+  function loadWeebSeriesMeta(key, seriesUrl, pageDoc) {
+    const base = location.origin;
+    const pageInfo = pageDoc
+      ? Promise.resolve(weebMetaFromDoc(pageDoc, base))
+      : fetchText(seriesUrl)
+          .then((html) => weebMetaFromDoc(new DOMParser().parseFromString(html, 'text/html'), base))
+          .catch(() => ({}));
+    const listInfo = fetchText(seriesUrl + '/full-chapter-list', { 'HX-Request': 'true' })
+      .then((html) => {
+        const doc = new DOMParser().parseFromString(html, 'text/html');
+        const units = collectWeebSeriesUnitsFromDoc(doc, base);
+        return { units, latestUnit: latestUnitNumber(units) };
+      })
+      .catch(() => ({ units: [], latestUnit: null }));
+    const promise = Promise.all([pageInfo, listInfo]).then(([pageMeta, list]) => {
+      const result = {
+        meta: mergeSeriesMeta(pageMeta, { latestUnit: list.latestUnit }),
+        units: list.units || [],
+        latestUnit: list.latestUnit,
+      };
+      weebMetaResolved.set(key, result);
+      weebMetaPending.delete(key);
+      return result;
+    });
+    weebMetaPending.set(key, promise);
+    return promise;
   }
 
   function refreshWeebcentral() {
@@ -438,6 +591,8 @@
         seriesTitle = cleanTitle(seriesTitle);
       }
       if (number !== null && seriesKey) {
+        const unitPageKey = pageKey;
+        const cachedMeta = weebMetaResolved.get(seriesKey);
         setFacts({
           pageUnit: {
             number,
@@ -446,7 +601,22 @@
             seriesUrl,
             seriesTitle,
           },
+          seriesMeta: cachedMeta ? cachedMeta.meta : {},
         });
+        if (!cachedMeta) {
+          let pending = weebMetaPending.get(seriesKey);
+          if (!pending) pending = loadWeebSeriesMeta(seriesKey, seriesUrl, null);
+          if (!weebMetaWatched.has(unitPageKey)) {
+            weebMetaWatched.add(unitPageKey);
+            pending.then((info) => {
+              if (pageKey !== unitPageKey) return;
+              if (!facts || !facts.pageUnit) return;
+              if (String(facts.pageUnit.seriesKey || '').toLowerCase() !== seriesKey.toLowerCase()) return;
+              setFacts(Object.assign({}, facts, { seriesMeta: info.meta || {} }));
+              sendObserve(true);
+            }).catch(() => {});
+          }
+        }
       } else if (facts && facts.pageUnit) {
         setFacts({});
       }
@@ -463,24 +633,40 @@
       latestWeebSeries = series;
       if (key !== pageKey) {
         pageKey = key;
-        setFacts({ series, unitsBusy: true, units: [] });
-        fetchText(seriesUrl + '/full-chapter-list', { 'HX-Request': 'true' })
-          .then((html) => {
-            if (pageKey !== key) return;
-            const doc = new DOMParser().parseFromString(html, 'text/html');
-            let units = collectWeebSeriesUnitsFromDoc(doc, origin);
-            if (!units.length) units = collectWeebSeriesUnitsFromDoc(document, origin);
-            const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
-            setFacts({ series: current, unitsBusy: false, units });
-            sendObserve(true);
-          })
-          .catch(() => {
-            if (pageKey !== key) return;
-            const units = collectWeebSeriesUnitsFromDoc(document, origin);
-            const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
-            setFacts({ series: current, unitsBusy: false, units });
-            sendObserve(true);
+        const localMeta = weebMetaFromDoc(document, origin);
+        const cached = weebMetaResolved.get(m[1]);
+        if (cached && Array.isArray(cached.units) && cached.units.length) {
+          setFacts({
+            series,
+            seriesMeta: mergeSeriesMeta(localMeta, cached.meta),
+            unitsBusy: false,
+            units: cached.units,
           });
+          return;
+        }
+        setFacts({
+          series,
+          seriesMeta: mergeSeriesMeta(localMeta, cached && cached.meta),
+          unitsBusy: true,
+          units: [],
+        });
+        let pending = weebMetaPending.get(m[1]);
+        if (!pending) pending = loadWeebSeriesMeta(m[1], seriesUrl, document);
+        pending.then((info) => {
+          if (pageKey !== key) return;
+          let units = info.units || [];
+          if (!units.length) units = collectWeebSeriesUnitsFromDoc(document, origin);
+          const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
+          const meta = mergeSeriesMeta(weebMetaFromDoc(document, origin), info.meta, { latestUnit: info.latestUnit });
+          setFacts({ series: current, seriesMeta: meta, unitsBusy: false, units });
+          sendObserve(true);
+        }).catch(() => {
+          if (pageKey !== key) return;
+          const units = collectWeebSeriesUnitsFromDoc(document, origin);
+          const current = (latestWeebSeries && latestWeebSeries.key === m[1]) ? latestWeebSeries : series;
+          setFacts({ series: current, seriesMeta: localMeta, unitsBusy: false, units });
+          sendObserve(true);
+        });
       } else if (facts.series && facts.series.key === m[1]) {
         if (title && facts.series.title !== title) {
           setFacts(Object.assign({}, facts, { series }));
@@ -549,6 +735,53 @@
     return { units, lastPage: Number(data && data.last_page) || 1, empty: !items.length };
   }
 
+  function animeMetaFromDoc(doc, base) {
+    const meta = {};
+    const cover = extractCoverImage(doc, base);
+    if (cover) meta.cover = cover;
+    const status = extractSiteStatus(doc, base);
+    if (status) meta.status = status;
+    return meta;
+  }
+
+  async function fetchAnimeLatestEpisode(key) {
+    try {
+      const first = await fetchAnimePage(key, 1, 1);
+      const firstParsed = animeUnitsFromPage(first, key);
+      let latest = latestUnitNumber(firstParsed.units) || 0;
+      const lastPage = Math.max(1, Number(first && first.last_page) || 1);
+      if (lastPage > 1) {
+        const last = await fetchAnimePage(key, lastPage, 1);
+        const lastParsed = animeUnitsFromPage(last, key);
+        const lastLatest = latestUnitNumber(lastParsed.units) || 0;
+        if (lastLatest > latest) latest = lastLatest;
+      }
+      return latest || null;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function loadAnimeSeriesMeta(key, seriesUrl, pageDoc) {
+    const base = location.origin;
+    const pageInfo = pageDoc
+      ? Promise.resolve(animeMetaFromDoc(pageDoc, base))
+      : fetchText(seriesUrl)
+          .then((html) => animeMetaFromDoc(new DOMParser().parseFromString(html, 'text/html'), base))
+          .catch(() => ({}));
+    const latestInfo = pageDoc
+      ? Promise.resolve(null)
+      : fetchAnimeLatestEpisode(key);
+    const promise = Promise.all([pageInfo, latestInfo]).then(([pageMeta, latestUnit]) => {
+      const result = { meta: mergeSeriesMeta(pageMeta, { latestUnit }) };
+      animeMetaResolved.set(key, result);
+      animeMetaPending.delete(key);
+      return result;
+    });
+    animeMetaPending.set(key, promise);
+    return promise;
+  }
+
   async function fetchAnimeUnitsAll(key) {
     const first = animeUnitsFromPage(await fetchAnimePage(key, 1, 2), key);
     const units = [...first.units];
@@ -604,10 +837,28 @@
         || String(document.title || '').match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i);
       if (mm) { number = Number(mm[1]); label = 'Episode ' + mm[1]; }
       const seriesUrl = origin + '/anime/' + pm[1];
-      const build = (num, lbl) => ({
-        pageUnit: { number: num, label: lbl, seriesKey: pm[1], seriesUrl, seriesTitle },
-      });
+      const cachedMeta = animeMetaResolved.get(pm[1]);
+      const build = (num, lbl) => {
+        const metaEntry = animeMetaResolved.get(pm[1]);
+        return {
+          pageUnit: { number: num, label: lbl, seriesKey: pm[1], seriesUrl, seriesTitle },
+          seriesMeta: metaEntry ? metaEntry.meta : {},
+        };
+      };
       if (number !== null) setFacts(build(number, label));
+      if (!cachedMeta) {
+        let pendingMeta = animeMetaPending.get(pm[1]);
+        if (!pendingMeta) pendingMeta = loadAnimeSeriesMeta(pm[1], seriesUrl, null);
+        if (!animeMetaWatched.has(key)) {
+          animeMetaWatched.add(key);
+          pendingMeta.then((info) => {
+            if (pageKey !== key) return;
+            if (!facts || !facts.pageUnit) return;
+            setFacts(Object.assign({}, facts, { seriesMeta: info.meta || {} }));
+            sendObserve(true);
+          }).catch(() => {});
+        }
+      }
       // Press the site's "Click to load" tile so the real player starts.
       const loader = document.querySelector('.click-to-load');
       if (loader && loader.getAttribute('data-url')) {
@@ -646,7 +897,7 @@
       const series = { key: sm[1], url: seriesUrl, title: seriesTitle };
       latestAnimeSeries = series;
       if (first) {
-        setFacts({ series, unitsBusy: true, units: [] });
+        setFacts({ series, seriesMeta: animeMetaFromDoc(document, origin), unitsBusy: true, units: [] });
         const scrapeDomUnits = () => {
           const units = [];
           const seen = new Set();
@@ -669,7 +920,15 @@
         const finishUnits = (units) => {
           if (pageKey !== key || unitsDone) return;
           unitsDone = true;
-          setFacts({ series: currentSeries(), unitsBusy: false, units });
+          const meta = mergeSeriesMeta(
+            animeMetaFromDoc(document, origin),
+            { latestUnit: latestUnitNumber(units) },
+          );
+          const previous = animeMetaResolved.get(sm[1]);
+          animeMetaResolved.set(sm[1], {
+            meta: mergeSeriesMeta(meta, previous && previous.meta),
+          });
+          setFacts({ series: currentSeries(), seriesMeta: meta, unitsBusy: false, units });
           sendObserve(true);
         };
         const loadUnits = async () => {
@@ -695,7 +954,11 @@
               late += 1;
               const domUnits = scrapeDomUnits();
               if (domUnits.length && facts.units && !facts.units.length) {
-                setFacts({ series: currentSeries(), unitsBusy: false, units: domUnits });
+                const meta = mergeSeriesMeta(
+                  animeMetaFromDoc(document, origin),
+                  { latestUnit: latestUnitNumber(domUnits) },
+                );
+                setFacts({ series: currentSeries(), seriesMeta: meta, unitsBusy: false, units: domUnits });
                 sendObserve(true);
                 return;
               }
@@ -704,7 +967,11 @@
                 .then((units) => {
                   if (pageKey !== key) return;
                   if (units.length) {
-                    setFacts({ series: currentSeries(), unitsBusy: false, units });
+                    const meta = mergeSeriesMeta(
+                      animeMetaFromDoc(document, origin),
+                      { latestUnit: latestUnitNumber(units) },
+                    );
+                    setFacts({ series: currentSeries(), seriesMeta: meta, unitsBusy: false, units });
                     sendObserve(true);
                   } else latePoll();
                 })
