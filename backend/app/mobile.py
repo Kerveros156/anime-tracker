@@ -27,6 +27,7 @@ import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -547,6 +548,17 @@ def _clean_cover_url(value: Any) -> str:
         return ""
     if not (url.lower().startswith("http://") or url.lower().startswith("https://")):
         return ""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    host = (parts.hostname or "").lower()
+    # AnimePahe rotates its domains; posters copied from older mirrors stop
+    # loading, while the .com poster CDN still serves the same paths.
+    if host.startswith("i.animepahe.") and host != "i.animepahe.com":
+        url = urlunsplit(
+            (parts.scheme, "i.animepahe.com", parts.path, parts.query, parts.fragment)
+        )
     return url
 
 
@@ -662,10 +674,15 @@ def _enrich_entry_from_series(
     meta = _series_metadata(facts, series)
     updates: dict[str, Any] = {}
     cover = meta["cover_image"]
-    missing_cover = not str(entry.get("cover_image") or "").strip()
+    stored_cover = str(entry.get("cover_image") or "").strip()
+    clean_stored = _clean_cover_url(stored_cover) if stored_cover else ""
+    missing_cover = not clean_stored
+    stale_cover = bool(clean_stored and clean_stored != stored_cover)
     current_latest = _positive_int(entry.get("latest_aired_unit")) or 0
-    if cover and missing_cover:
+    if cover and (missing_cover or stale_cover):
         updates["cover_image"] = cover
+    elif stale_cover:
+        updates["cover_image"] = clean_stored
     latest = meta["latest_aired_unit"]
     if latest:
         total = entry.get("total_units")

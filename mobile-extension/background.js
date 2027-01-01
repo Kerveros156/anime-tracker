@@ -25,8 +25,10 @@ let loaded = false;
 let sending = false;
 let retryTimer = null;
 let retryDelayMs = 2000;
-let tabVideos = new Map(); // browser tab id -> Map(frameId -> {href, videos, at})
+let tabVideos = new Map(); // browser tab id -> Map(frameId -> {href, videos, at, startedAt, pageKey})
 let tabUrls = new Map();
+let tabNavAt = new Map(); // browser tab id -> wall-clock time of the latest top-level navigation
+let tabContentPage = new Map(); // browser tab id -> path+search last observed by the top content script
 
 function loadState() {
   if (loaded) return Promise.resolve();
@@ -145,16 +147,42 @@ function hasFreshTabVideos(tabId) {
   return frames.size > 0;
 }
 
-function attachVideos(tabId) {
+function pageKeyFor(url) {
+  try {
+    const parsed = new URL(String(url || ''));
+    return parsed.origin + parsed.pathname + parsed.search;
+  } catch (e) {
+    return String(url || '').split('#')[0];
+  }
+}
+
+function pruneVideosForPage(tabId, pageKey) {
+  const frames = tabVideos.get(tabId);
+  if (!frames) return;
+  for (const [frameId, entry] of frames.entries()) {
+    if (!entry || !entry.pageKey || entry.pageKey !== pageKey) frames.delete(frameId);
+  }
+}
+
+function attachVideos(tabId, expectedHref) {
   const frames = tabVideos.get(tabId);
   if (!frames) return [];
   const now = Date.now();
+  const navAt = Number(tabNavAt.get(tabId)) || 0;
+  const expectedKey = expectedHref ? pageKeyFor(expectedHref) : '';
   const snapshots = [];
   for (const [frameId, entry] of frames.entries()) {
     if (!entry || now - entry.at > VIDEO_FRESH_MS) {
       frames.delete(frameId);
       continue;
     }
+    // Never let a video report from an older document or another page mark
+    // the freshly opened episode as watched before its own video loads.
+    if (navAt && Number(entry.startedAt) && Number(entry.startedAt) < navAt) {
+      frames.delete(frameId);
+      continue;
+    }
+    if (expectedKey && entry.pageKey && entry.pageKey !== expectedKey) continue;
     if (!entry.videos || !entry.videos.length) continue;
     snapshots.push({ frameId: String(frameId), href: entry.href || '', videos: entry.videos });
   }
@@ -334,15 +362,22 @@ async function handleContentObserve(message, sender) {
   const tabUrl = (tab && tab.url) || sender.url || '';
   if (!isSupportedUrl(tabUrl)) return { ok: false, error: 'unsupported site' };
   const incoming = message.payload || {};
+  const href = String(incoming.href || tabUrl).slice(0, 1900);
+  const observedKey = pageKeyFor(href);
+  const previousKey = tabContentPage.get(sender.tab.id);
+  if (previousKey !== observedKey) {
+    pruneVideosForPage(sender.tab.id, observedKey);
+    tabContentPage.set(sender.tab.id, observedKey);
+  }
   const payload = {
     event_id: newEventId(),
     tab_id: String(incoming.tab_id || message.tabClientId || 'tab').slice(0, 100),
     seq: Math.max(0, Number(incoming.seq) || 0),
-    href: String(incoming.href || tabUrl).slice(0, 1900),
+    href,
     title: String(incoming.title || '').slice(0, 500),
     visibility: String(incoming.visibility || 'visible').slice(0, 20),
     facts: incoming.facts && typeof incoming.facts === 'object' ? incoming.facts : {},
-    snapshots: attachVideos(sender.tab.id),
+    snapshots: attachVideos(sender.tab.id, href),
     epochs: currentEpochsPayload(),
   };
   await enqueue('observe', payload, {
@@ -392,6 +427,12 @@ async function handleVideoReport(message, sender) {
   }
   const videos = Array.isArray(message.videos) ? message.videos.slice(0, 4) : [];
   if (!videos.length) return { ok: false };
+  const startedAt = Number(message.startedAt) || 0;
+  const navAt = Number(tabNavAt.get(tabId)) || 0;
+  if (startedAt && navAt && startedAt < navAt) {
+    // The frame document predates the latest top-level navigation; ignore it.
+    return { ok: false };
+  }
   let frames = tabVideos.get(tabId);
   if (!frames) {
     frames = new Map();
@@ -402,6 +443,8 @@ async function handleVideoReport(message, sender) {
     href: String(message.href || '').slice(0, 500),
     videos,
     at: now,
+    startedAt,
+    pageKey: pageKeyFor(topUrl),
   });
   // Opportunistic pruning of stale frames/tabs.
   for (const [fid, entry] of frames.entries()) {
@@ -460,12 +503,19 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
 browser.tabs.onRemoved.addListener((tabId) => {
   tabVideos.delete(tabId);
   tabUrls.delete(tabId);
+  tabNavAt.delete(tabId);
+  tabContentPage.delete(tabId);
 });
 
 browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo && changeInfo.url) {
+  if (!changeInfo) return;
+  if (changeInfo.url) {
     tabUrls.set(tabId, changeInfo.url);
-    if (!/animepahe\./i.test(changeInfo.url)) tabVideos.delete(tabId);
+    tabVideos.delete(tabId);
+  }
+  if (changeInfo.status === 'loading') {
+    tabNavAt.set(tabId, Date.now());
+    tabVideos.delete(tabId);
   }
 });
 

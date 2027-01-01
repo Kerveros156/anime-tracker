@@ -709,6 +709,69 @@ def test_add_entry_falls_back_to_units_and_enriches_linked_entry(
     assert still["latest_aired_unit"] == 42
 
 
+def test_anime_cover_uses_working_cdn_and_repairs_legacy_entries(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "8d62c4ccc28ccfe08c5d124c5882be14"
+    title = "More than a Married Couple, but Not Lovers."
+    play_url = f"https://animepahe.pw/play/{key}/ep4"
+    facts = anime_play_facts(4, title=title, key=key)
+    facts["seriesMeta"] = {
+        "cover": "https://i.animepahe.pw/uploads/posters/32f/poster.webp",
+        "latestUnit": 12,
+        "status": "FINISHED",
+    }
+    res, _ = observe(mobile_client, token, href=play_url, facts=facts)
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    created = entries.get_entry(added["entry_id"])
+    assert created["media_type"] == "ANIME"
+    assert created["cover_image"] == "https://i.animepahe.com/uploads/posters/32f/poster.webp"
+    assert created["latest_aired_unit"] == 12
+    assert created["status"] == "FINISHED"
+
+    # Entries saved by older builds with a dead poster host are repaired on
+    # the next linked observation even if only the stored URL needs fixing.
+    legacy = add_entry(
+        client,
+        "Legacy Anime",
+        "ANIME",
+        cover_image="https://i.animepahe.pw/uploads/posters/old/legacy.webp",
+        latest_aired_unit=12,
+        status="FINISHED",
+    )
+    legacy_key = "11111111-2222-3333-4444-555555555555"
+    legacy_url = f"https://animepahe.pw/anime/{legacy_key}"
+    first_res, _ = observe(
+        mobile_client,
+        token,
+        tab_id="tab-legacy",
+        href=legacy_url,
+        facts={
+            "series": {"key": legacy_key, "url": legacy_url, "title": "Legacy Anime"},
+            "unitsBusy": False,
+            "units": [],
+        },
+    )
+    assert first_res.json()["overlay"]["title"] == "Is this the right series?"
+    action(mobile_client, token, tab_id="tab-legacy", action_id="confirm_candidate")
+    observe(
+        mobile_client,
+        token,
+        tab_id="tab-legacy",
+        href=legacy_url,
+        facts={
+            "series": {"key": legacy_key, "url": legacy_url, "title": "Legacy Anime"},
+            "seriesMeta": {},
+            "units": [],
+        },
+    )
+    repaired = entries.get_entry(legacy["id"])
+    assert repaired["cover_image"] == "https://i.animepahe.com/uploads/posters/old/legacy.webp"
+
+
 def test_undo_epoch_rejects_stale_queued_observation(client, mobile_client, mobile_env, monkeypatch):
     enable_mobile(client, monkeypatch)
     entry = add_entry(client, "One Piece", "MANGA", total_units=100)

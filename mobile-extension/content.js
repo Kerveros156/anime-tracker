@@ -49,6 +49,24 @@
     return /logo|favicon|icon|avatar|sprite|spinner|loading|badge/.test(s);
   }
 
+  function normalizeCoverUrl(raw, base) {
+    const abs = absoluteUrl(raw, base);
+    if (!abs) return '';
+    try {
+      const url = new URL(abs);
+      const host = url.hostname.toLowerCase();
+      // AnimePahe rotates its player domains, but older poster CDN hosts stop
+      // serving images once the site moves on.  The .com CDN still serves the
+      // same poster paths.
+      if (/^i\.animepahe\.[a-z]+$/i.test(host) && host !== 'i.animepahe.com') {
+        url.hostname = 'i.animepahe.com';
+      }
+      return url.href;
+    } catch (e) {
+      return '';
+    }
+  }
+
   function extractCoverImage(root, base) {
     if (!root) return '';
     const metaSelectors = [
@@ -62,7 +80,7 @@
       try { el = root.querySelector(sel); } catch (e) { el = null; }
       const raw = el && (el.getAttribute('content') || el.content);
       if (!raw || isBadImageUrl(raw, '')) continue;
-      const abs = absoluteUrl(raw, base);
+      const abs = normalizeCoverUrl(raw, base);
       if (abs) return abs;
     }
     const imgSelectors = [
@@ -79,7 +97,7 @@
         const raw = img.getAttribute('src') || img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || '';
         const alt = img.getAttribute('alt') || '';
         if (!raw || isBadImageUrl(raw, alt)) continue;
-        const abs = absoluteUrl(raw, base);
+        const abs = normalizeCoverUrl(raw, base);
         if (abs) return abs;
       }
     }

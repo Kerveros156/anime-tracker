@@ -6,6 +6,10 @@
   if (window.__atVideoFrameLoaded) return;
   window.__atVideoFrameLoaded = true;
 
+  // Lets the background page reject reports from a previous page's player
+  // frame after the top-level tab has navigated to a new episode.
+  const frameStartedAt = Date.now();
+
   function collect() {
     const out = [];
     let vids = [];
@@ -50,7 +54,7 @@
     lastSent = now;
     checked = true;
     try {
-      const message = { type: 'video', href: location.href, videos };
+      const message = { type: 'video', href: location.href, videos, startedAt: frameStartedAt };
       const result = browser.runtime.sendMessage(message);
       if (result && typeof result.then === 'function') {
         result.then((response) => {
