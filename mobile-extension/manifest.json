@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "Anime Tracker Phone Tracking",
   "short_name": "Anime Tracker",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "description": "Track AnimePahe episodes and WeebCentral chapters on Android Firefox with your local Anime Tracker desktop app.",
   "browser_specific_settings": {
     "gecko": {

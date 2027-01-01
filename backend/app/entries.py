@@ -449,12 +449,14 @@ def list_entries(media_type: str | None = None) -> list[dict[str, Any]]:
     return entries
 
 
-def get_entry(entry_id: int) -> dict[str, Any]:
-    with read_session() as conn:
-        row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
-        options = ranking_options(conn)
+def get_entry(entry_id: int, conn: sqlite3.Connection | None = None) -> dict[str, Any]:
+    if conn is None:
+        with read_session() as own_conn:
+            return get_entry(entry_id, own_conn)
+    row = conn.execute("SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)).fetchone()
     if not row:
         raise NotFoundError(f"Entry #{entry_id} was not found.")
+    options = ranking_options(conn)
     return row_to_entry(row, **options)
 
 

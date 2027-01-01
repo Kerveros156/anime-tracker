@@ -396,8 +396,39 @@
   let actionSeq = 0;
   let lastObserveAt = 0;
   let observeTimer = null;
+  let scheduledObserveTimer = null;
+  let scheduledObserveDue = 0;
+  let lastObserveState = '';
   let currentHrefKey = location.pathname + location.search;
   let currentReader = null;
+  const OBSERVE_MIN_GAP_MS = 900;
+  const OBSERVE_IDLE_HEARTBEAT_MS = 3000;
+
+  function readerStateKey() {
+    if (!currentReader || typeof currentReader !== 'object') return '';
+    return [
+      currentReader.available ? 1 : 0,
+      currentReader.ready ? 1 : 0,
+      currentReader.atEnd ? 1 : 0,
+      currentReader.scrolled ? 1 : 0,
+      currentReader.short ? 1 : 0,
+      currentReader.container ? 1 : 0,
+      currentReader.mode || '',
+      currentReader.page || 0,
+      currentReader.maxPage || 0,
+    ].join(',');
+  }
+
+  function observeStateKey() {
+    return [
+      location.pathname + location.search,
+      factsVersion,
+      document.visibilityState || 'visible',
+      readerStateKey(),
+      (facts && facts.pageUnit && facts.pageUnit.number) || '',
+      (facts && facts.series && facts.series.key) || '',
+    ].join('|');
+  }
 
   function sendAction(action, value) {
     const payload = {
@@ -412,16 +443,28 @@
   function sendObserve(force) {
     if (!adapterFor()) return;
     const now = Date.now();
-    if (!force && now - lastObserveAt < 900) {
-      if (!observeTimer) {
-        observeTimer = setTimeout(() => {
-          observeTimer = null;
-          sendObserve(false);
-        }, 900 - (now - lastObserveAt));
+    const stateKey = observeStateKey();
+    const gap = now - lastObserveAt;
+    if (!force) {
+      if (gap < OBSERVE_MIN_GAP_MS) {
+        if (!observeTimer) {
+          observeTimer = setTimeout(() => {
+            observeTimer = null;
+            sendObserve(false);
+          }, OBSERVE_MIN_GAP_MS - gap);
+        }
+        return;
       }
-      return;
+      // Idle pages only need a low-rate heartbeat; any fact, URL, reader-end
+      // or visibility change sends immediately (subject to the minimum gap).
+      if (stateKey === lastObserveState && gap < OBSERVE_IDLE_HEARTBEAT_MS) return;
+    }
+    if (observeTimer) {
+      clearTimeout(observeTimer);
+      observeTimer = null;
     }
     lastObserveAt = now;
+    lastObserveState = stateKey;
     const payloadFacts = Object.assign({}, facts || {});
     if (currentReader !== null && currentReader !== undefined) payloadFacts.reader = currentReader;
     else delete payloadFacts.reader;
@@ -447,12 +490,28 @@
       sendObserve(false);
       return;
     }
-    setTimeout(() => sendObserve(false), delay);
+    const due = Date.now() + delay;
+    if (scheduledObserveTimer) {
+      if (due >= scheduledObserveDue) return;
+      clearTimeout(scheduledObserveTimer);
+    }
+    scheduledObserveDue = due;
+    scheduledObserveTimer = setTimeout(() => {
+      scheduledObserveTimer = null;
+      scheduledObserveDue = 0;
+      sendObserve(false);
+    }, delay);
   }
 
   try {
     browser.runtime.onMessage.addListener((message) => {
-      if (!message || message.type !== 'atServerResponse') return;
+      if (!message || (message.type !== 'atServerResponse' && message.type !== 'atVideoProgress')) return;
+      if (message.type === 'atVideoProgress') {
+        // Background notices when the player reaches the completion point;
+        // send the observation immediately instead of waiting for heartbeat.
+        if (adapterFor()) sendObserve(true);
+        return;
+      }
       if (message.tabClientId && message.tabClientId !== tabId) return;
       if (message.sourceHref) {
         try {
@@ -493,6 +552,8 @@
   let factsVersion = 0;
   let latestWeebSeries = null;
   let latestAnimeSeries = null;
+  let cachedWeebChapter = null;
+  let cachedAnimePlay = null;
   let autoLoadKey = '';
   const weebMetaResolved = new Map();
   const weebMetaPending = new Map();
@@ -580,34 +641,40 @@
     let m = path.match(/^\/chapters\/([A-Za-z0-9]+)/i);
     if (m) {
       pageKey = 'ch:' + m[1];
-      const titleParts = String(document.title || '').split('|').map(norm).filter(Boolean);
-      const unitPart = titleParts.find((p) => /(?:chapter|episode|ch\.)/i.test(p)) || '';
-      const numMatch = unitPart.match(/([0-9]+(?:\.[0-9]+)?)/);
-      let number = numMatch ? Number(numMatch[1]) : null;
-      let label = number !== null ? 'Chapter ' + numMatch[1] : '';
-      if (number === null) {
-        const h1 = document.querySelector('h1');
-        const text = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1200) : ''));
-        const mm = text.match(/(?:chapter|episode|ch\.?)\s*#?\s*([0-9]+(?:\.[0-9]+)?)/i);
-        if (mm) { number = Number(mm[1]); label = 'Chapter ' + mm[1]; }
+      let chapterInfo = cachedWeebChapter && cachedWeebChapter.pageKey === pageKey ? cachedWeebChapter : null;
+      if (!chapterInfo) {
+        const titleParts = String(document.title || '').split('|').map(norm).filter(Boolean);
+        const unitPart = titleParts.find((p) => /(?:chapter|episode|ch\.)/i.test(p)) || '';
+        const numMatch = unitPart.match(/([0-9]+(?:\.[0-9]+)?)/);
+        let number = numMatch ? Number(numMatch[1]) : null;
+        let label = number !== null ? 'Chapter ' + numMatch[1] : '';
+        if (number === null) {
+          const h1 = document.querySelector('h1');
+          const text = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1200) : ''));
+          const mm = text.match(/(?:chapter|episode|ch\.?)\s*#?\s*([0-9]+(?:\.[0-9]+)?)/i);
+          if (mm) { number = Number(mm[1]); label = 'Chapter ' + mm[1]; }
+        }
+        let seriesKey = '';
+        let seriesUrl = '';
+        let seriesTitle = '';
+        for (const a of document.querySelectorAll('a[href*="/series/"]')) {
+          let u;
+          try { u = new URL(a.getAttribute('href'), origin); } catch (e) { continue; }
+          const sm = u.pathname.match(/^\/series\/([A-Za-z0-9]+)/i);
+          if (!sm || sm[1].toLowerCase() === 'random') continue;
+          seriesKey = sm[1];
+          seriesUrl = origin + '/series/' + seriesKey;
+          seriesTitle = cleanTitle(a.textContent || '');
+          break;
+        }
+        if (!seriesTitle) {
+          seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/(?:chapter|episode|ch\.)/i.test(p))[0] || '';
+          seriesTitle = cleanTitle(seriesTitle);
+        }
+        chapterInfo = { pageKey, number, label, seriesKey, seriesUrl, seriesTitle };
+        if (number !== null && seriesKey) cachedWeebChapter = chapterInfo;
       }
-      let seriesKey = '';
-      let seriesUrl = '';
-      let seriesTitle = '';
-      for (const a of document.querySelectorAll('a[href*="/series/"]')) {
-        let u;
-        try { u = new URL(a.getAttribute('href'), origin); } catch (e) { continue; }
-        const sm = u.pathname.match(/^\/series\/([A-Za-z0-9]+)/i);
-        if (!sm || sm[1].toLowerCase() === 'random') continue;
-        seriesKey = sm[1];
-        seriesUrl = origin + '/series/' + seriesKey;
-        seriesTitle = cleanTitle(a.textContent || '');
-        break;
-      }
-      if (!seriesTitle) {
-        seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/(?:chapter|episode|ch\.)/i.test(p))[0] || '';
-        seriesTitle = cleanTitle(seriesTitle);
-      }
+      const { number, label, seriesKey, seriesUrl, seriesTitle } = chapterInfo;
       if (number !== null && seriesKey) {
         const unitPageKey = pageKey;
         const cachedMeta = weebMetaResolved.get(seriesKey);
@@ -841,19 +908,31 @@
       const key = 'play:' + pm[1] + ':' + pm[2];
       const first = key !== pageKey;
       pageKey = key;
-      const titleParts = String(document.title || '').split(/\s*[|\u2013\u2014]\s*/).map(norm).filter(Boolean);
-      let seriesTitle = titleParts.find((p) => !/episode|animepahe/i.test(p)) || '';
-      if (!seriesTitle) {
-        const h1 = document.querySelector('h1, .anime-title, .title');
-        if (h1) seriesTitle = cleanTitle(h1.textContent);
+      let playInfo = cachedAnimePlay && cachedAnimePlay.key === key ? cachedAnimePlay : null;
+      if (!playInfo) {
+        const titleParts = String(document.title || '').split(/\s*[|\u2013\u2014]\s*/).map(norm).filter(Boolean);
+        let seriesTitle = titleParts.find((p) => !/episode|animepahe/i.test(p)) || '';
+        if (!seriesTitle) {
+          const h1 = document.querySelector('h1, .anime-title, .title');
+          if (h1) seriesTitle = cleanTitle(h1.textContent);
+        }
+        let number = null;
+        let label = '';
+        const titleText = String(document.title || '');
+        const titleMatch = titleText.match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i);
+        if (titleMatch) {
+          number = Number(titleMatch[1]);
+          label = 'Episode ' + titleMatch[1];
+        } else {
+          const h1 = document.querySelector('h1');
+          const bodyText = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1500) : ''));
+          const mm = bodyText.match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i);
+          if (mm) { number = Number(mm[1]); label = 'Episode ' + mm[1]; }
+        }
+        playInfo = { key, seriesTitle, number, label };
+        if (number !== null) cachedAnimePlay = playInfo;
       }
-      const h1 = document.querySelector('h1');
-      const bodyText = norm((h1 ? h1.textContent : '') + ' ' + (document.body ? document.body.innerText.slice(0, 1500) : ''));
-      let number = null;
-      let label = '';
-      const mm = bodyText.match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i)
-        || String(document.title || '').match(/(?:episode|ep\.?)\s*([0-9]+(?:\.[0-9]+)?)/i);
-      if (mm) { number = Number(mm[1]); label = 'Episode ' + mm[1]; }
+      const { seriesTitle, number, label } = playInfo;
       const seriesUrl = origin + '/anime/' + pm[1];
       const cachedMeta = animeMetaResolved.get(pm[1]);
       const build = (num, lbl) => {
@@ -1227,11 +1306,33 @@
   }
 
   let lastCleanAt = 0;
+  let tickTimer = null;
+  let adScanDirty = true;
+
+  function watchAdOverlayMutations() {
+    try {
+      if (typeof MutationObserver === 'undefined' || !document.documentElement) return;
+      const observer = new MutationObserver((mutations) => {
+        if (adScanDirty) return;
+        for (const mutation of mutations) {
+          const target = mutation.target;
+          const element = target && target.nodeType === 1 ? target : target && target.parentElement;
+          if (element && element.closest && element.closest('#anime-tracker-overlay-host, #anime-tracker-chip-host')) continue;
+          adScanDirty = true;
+          return;
+        }
+      });
+      observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+    } catch (e) {}
+  }
+
   function tick() {
     try {
+      if (document.visibilityState === 'hidden') return;
       const now = Date.now();
-      if (now - lastCleanAt > 1400) {
+      if (now - lastCleanAt > 1400 && (adScanDirty || now - lastCleanAt > 5000)) {
         lastCleanAt = now;
+        adScanDirty = false;
         cleanAdOverlays();
       }
       const adapter = adapterFor();
@@ -1257,17 +1358,39 @@
     } catch (e) {}
   }
 
+  function startTicking(delay) {
+    if (tickTimer) {
+      clearTimeout(tickTimer);
+      tickTimer = null;
+    }
+    if (document.visibilityState === 'hidden') return;
+    tickTimer = setTimeout(() => {
+      tickTimer = null;
+      tick();
+      if (document.visibilityState !== 'hidden') startTicking(1500);
+    }, Math.max(0, Number(delay) || 0));
+  }
+
   tick();
   try {
-    document.addEventListener('DOMContentLoaded', () => { tick(); setTimeout(tick, 200); });
+    watchAdOverlayMutations();
+    document.addEventListener('DOMContentLoaded', () => { tick(); startTicking(200); });
     window.addEventListener('load', () => tick());
     window.addEventListener('scroll', () => scheduleObserve(160, false), { passive: true, capture: true });
     window.addEventListener('resize', () => scheduleObserve(300, false));
     window.addEventListener('click', () => scheduleObserve(500, false), true);
     window.addEventListener('keydown', () => scheduleObserve(500, false), true);
-    document.addEventListener('visibilitychange', () => scheduleObserve(100, false));
-    setTimeout(tick, 250);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+        sendObserve(false);
+        return;
+      }
+      tick();
+      startTicking(1500);
+      scheduleObserve(100, false);
+    });
+    startTicking(250);
     setTimeout(tick, 700);
   } catch (e) {}
-  setInterval(tick, 1500);
 })();

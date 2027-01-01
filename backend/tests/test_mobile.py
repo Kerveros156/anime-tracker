@@ -8,6 +8,7 @@ import socket
 import sqlite3
 import time
 import uuid
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -1089,6 +1090,40 @@ def test_uninstall_removes_mobile_pairing_devices_events_and_epochs_but_keeps_li
     assert kept["title"] == "One Piece"
     assert kept["progress"] == 1
     assert mobile.authenticate_token(token) is None
+
+
+def test_device_heartbeat_is_throttled_and_cleanup_prunes_old_events(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(seconds=10)).isoformat(timespec="seconds")
+    old = (now - timedelta(seconds=180)).isoformat(timespec="seconds")
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        conn.execute("UPDATE mobile_devices SET last_seen_at = ?", (recent,))
+    assert mobile.authenticate_token(token)["last_seen_at"] == recent
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        stored = conn.execute("SELECT last_seen_at FROM mobile_devices").fetchone()[0]
+        assert stored == recent
+        conn.execute("UPDATE mobile_devices SET last_seen_at = ?", (old,))
+        stale_time = (now - timedelta(days=8)).isoformat(timespec="seconds")
+        conn.execute(
+            "INSERT INTO mobile_events (event_id, device_id, response_json, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            ("old-event", "device", "{}", stale_time),
+        )
+    refreshed = mobile.authenticate_token(token)
+    assert refreshed["last_seen_at"] != old
+    with mobile._LOCK:
+        mobile._EVENT_CLEANUP_STATE["stores"] = 199
+        mobile._EVENT_CLEANUP_STATE["at"] = time.monotonic()
+    mobile._maybe_cleanup_old_events()
+    with sqlite3.connect(os.environ["TRACKER_DB_PATH"]) as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM mobile_events WHERE event_id = ?", ("old-event",)
+        ).fetchone()[0]
+    assert remaining == 0
 
 
 def test_real_listener_starts_and_stops(mobile_env):

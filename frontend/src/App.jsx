@@ -150,7 +150,24 @@ export default function App() {
   useEffect(() => {
     let cancelled = false
     let timer = null
+    let inFlight = false
+    const clearTimer = () => {
+      if (timer) {
+        window.clearTimeout(timer)
+        timer = null
+      }
+    }
+    const schedule = (delay) => {
+      clearTimer()
+      if (cancelled || document.hidden) return
+      timer = window.setTimeout(() => {
+        timer = null
+        poll()
+      }, delay)
+    }
     const poll = async () => {
+      if (cancelled || inFlight) return
+      inFlight = true
       let delay = 5000
       try {
         const data = await api.getTrackingStatus()
@@ -161,13 +178,21 @@ export default function App() {
         else delay = 8000
       } catch {
         delay = 5000
+      } finally {
+        inFlight = false
+        schedule(delay)
       }
-      if (!cancelled) timer = window.setTimeout(poll, delay)
     }
+    const onVisibility = () => {
+      if (document.hidden) clearTimer()
+      else poll()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     poll()
     return () => {
       cancelled = true
-      if (timer) window.clearTimeout(timer)
+      clearTimer()
+      document.removeEventListener('visibilitychange', onVisibility)
     }
   }, [applyTrackingStatus])
 

@@ -47,6 +47,15 @@ function persistState(keys) {
   return browser.storage.local.set(payload).catch(() => {});
 }
 
+let queuePersistTimer = null;
+function persistQueueSoon() {
+  if (queuePersistTimer) return;
+  queuePersistTimer = setTimeout(() => {
+    queuePersistTimer = null;
+    persistState(['queue']);
+  }, 150);
+}
+
 function newEventId() {
   try {
     if (typeof crypto !== 'undefined' && crypto.randomUUID) return crypto.randomUUID();
@@ -139,12 +148,6 @@ function mergeEpochs(response) {
     }
   }
   if (changed) persistState(['epochs']);
-}
-
-function hasFreshTabVideos(tabId) {
-  const frames = tabVideos.get(tabId);
-  if (!frames) return false;
-  return frames.size > 0;
 }
 
 function pageKeyFor(url) {
@@ -253,7 +256,7 @@ async function sendLoop() {
           timeoutMs: 15000,
         });
         state.queue.shift();
-        await persistState(['queue']);
+        persistQueueSoon();
         retryDelayMs = 2000;
         setLastError('');
         mergeEpochs(response);
@@ -272,7 +275,7 @@ async function sendLoop() {
           // This event can never succeed (bad payload).  Drop it so the queue
           // does not get stuck, and tell the page what happened.
           state.queue.shift();
-          await persistState(['queue']);
+          persistQueueSoon();
           setLastError(message);
           notifyTab(item, null, { error: message });
           await persistState(['lastError']);
@@ -439,13 +442,35 @@ async function handleVideoReport(message, sender) {
     tabVideos.set(tabId, frames);
   }
   const now = Date.now();
-  frames.set(sender.frameId || 0, {
+  const frameKey = sender.frameId || 0;
+  const previous = frames.get(frameKey);
+  let nearEnd = false;
+  for (const video of videos) {
+    if (!video || typeof video !== 'object') continue;
+    const duration = Number(video.duration) || 0;
+    const position = Number(video.currentTime) || 0;
+    if (video.ended || (duration > 0 && position >= duration * 0.9)) {
+      nearEnd = true;
+      break;
+    }
+  }
+  frames.set(frameKey, {
     href: String(message.href || '').slice(0, 500),
     videos,
     at: now,
     startedAt,
     pageKey: pageKeyFor(topUrl),
+    nearEnd,
   });
+  if (nearEnd && !(previous && previous.nearEnd)) {
+    // Tell the top frame's content script to observe right away instead of
+    // waiting for its idle heartbeat; completion is now in the snapshot.
+    browser.tabs.sendMessage(
+      tabId,
+      { type: 'atVideoProgress', href: String(message.href || '').slice(0, 500) },
+      { frameId: 0 }
+    ).catch(() => {});
+  }
   // Opportunistic pruning of stale frames/tabs.
   for (const [fid, entry] of frames.entries()) {
     if (!entry || now - entry.at > VIDEO_FRESH_MS) frames.delete(fid);

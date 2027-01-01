@@ -50,12 +50,16 @@ RATE_WINDOW_SECONDS = 60.0
 PAIR_RATE_LIMIT = 12
 REQUEST_RATE_LIMIT = 240
 MAX_EVENTS = 5000
+DEVICE_SEEN_INTERVAL_SECONDS = 60.0
+EVENT_CLEANUP_INTERVAL_SECONDS = 300.0
+EVENT_CLEANUP_EVERY_STORES = 200
 
 _LOCK = threading.RLock()
 _SERVER: uvicorn.Server | None = None
 _THREAD: threading.Thread | None = None
 _LAST_ERROR: str | None = None
 _RATE_LIMITS: dict[str, deque[float]] = defaultdict(deque)
+_EVENT_CLEANUP_STATE = {"at": time.monotonic(), "stores": 0}
 
 # (device_id, tab_id) -> tracking session dict
 _SESSIONS: dict[tuple[str, str], dict[str, Any]] = {}
@@ -288,13 +292,28 @@ def authenticate_token(token: str | None) -> dict[str, Any] | None:
         ).fetchone()
         if not row or not hmac.compare_digest(str(row["token_hash"]), token_hash):
             return None
-        now = utc_now_iso()
-        conn.execute(
-            "UPDATE mobile_devices SET last_seen_at = ? WHERE id = ?", (now, row["id"])
-        )
         data = dict(row)
-        data["last_seen_at"] = now
         data.pop("token_hash", None)
+        now_dt = datetime.now(timezone.utc)
+        previous_raw = str(row["last_seen_at"] or "")
+        needs_update = True
+        if previous_raw:
+            try:
+                previous = datetime.fromisoformat(previous_raw)
+                if previous.tzinfo is None:
+                    previous = previous.replace(tzinfo=timezone.utc)
+                needs_update = (now_dt - previous).total_seconds() >= DEVICE_SEEN_INTERVAL_SECONDS
+            except ValueError:
+                needs_update = True
+        # The extension talks to this API every few seconds while a page is
+        # open.  Persisting last_seen on every request needlessly writes SQLite;
+        # a once-a-minute heartbeat is plenty for the Settings device list.
+        if needs_update:
+            now = now_dt.isoformat(timespec="seconds")
+            conn.execute(
+                "UPDATE mobile_devices SET last_seen_at = ? WHERE id = ?", (now, row["id"])
+            )
+            data["last_seen_at"] = now
         return data
 
 
@@ -497,6 +516,20 @@ def _dedupe_lookup(event_id: str, device_id: str) -> dict[str, Any] | None:
         return None
 
 
+def _maybe_cleanup_old_events() -> None:
+    state = _EVENT_CLEANUP_STATE
+    state["stores"] = int(state.get("stores") or 0) + 1
+    now = time.monotonic()
+    if (
+        int(state["stores"]) < EVENT_CLEANUP_EVERY_STORES
+        and now - float(state.get("at") or 0.0) < EVENT_CLEANUP_INTERVAL_SECONDS
+    ):
+        return
+    state["stores"] = 0
+    state["at"] = now
+    _cleanup_old_events()
+
+
 def _dedupe_store(event_id: str, device_id: str, response: dict[str, Any]) -> None:
     payload = json.dumps(response, separators=(",", ":"), ensure_ascii=False)
     try:
@@ -508,6 +541,8 @@ def _dedupe_store(event_id: str, device_id: str, response: dict[str, Any]) -> No
             )
     except Exception:
         logger.exception("Could not store mobile event dedupe row")
+        return
+    _maybe_cleanup_old_events()
 
 
 def _epochs_for_request(req_epochs: dict[str, int] | Any, entry_id: int) -> int:
@@ -663,12 +698,17 @@ def _observed_series(source: str, facts: dict[str, Any]) -> dict[str, Any] | Non
 
 
 def _enrich_entry_from_series(
-    entry_id: int, series: dict[str, Any] | None, facts: dict[str, Any]
+    entry_id: int,
+    series: dict[str, Any] | None,
+    facts: dict[str, Any],
+    *,
+    entry: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    try:
-        entry = entries.get_entry(int(entry_id))
-    except NotFoundError:
-        return None
+    if entry is None:
+        try:
+            entry = entries.get_entry(int(entry_id))
+        except NotFoundError:
+            return None
     if not isinstance(series, dict):
         series = {}
     meta = _series_metadata(facts, series)
@@ -1116,13 +1156,14 @@ def _resolve_mobile_session(
 
 def _sync_session_from_entry(session: dict[str, Any]) -> tuple[dict[str, Any] | None, int, bool]:
     try:
-        entry = entries.get_entry(int(session["entry_id"]))
+        with read_session() as conn:
+            entry = entries.get_entry(int(session["entry_id"]), conn=conn)
+            epoch = tracking.progress_epoch(int(entry["id"]), conn=conn)
     except NotFoundError:
         session["phase"] = "error"
         session["phase_text"] = "The linked title was removed from your list."
         _SESSIONS.pop((str(session.get("device_id")), str(session.get("tab_id"))), None)
         return None, 0, False
-    epoch = tracking.progress_epoch(int(entry["id"]))
     session["progress"] = int(entry.get("progress") or 0)
     session["total_units"] = entry.get("total_units")
     session["entry_status"] = entry.get("status")
@@ -1345,17 +1386,24 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
         if session is None:
             return _response(event_id=req.event_id, overlay=choice_overlay)
 
+    entry, epoch, _ = _sync_session_from_entry(session)
+    if entry is None:
+        _SESSIONS.pop(key, None)
+        return _response(event_id=req.event_id, overlay=None, ok=False, message="Entry was removed.")
+
     if (
         series is not None
         and isinstance(session.get("link"), dict)
         and not session["link"].get("pending")
     ):
-        _enrich_entry_from_series(int(session["entry_id"]), series, facts)
-
-    entry, epoch, _ = _sync_session_from_entry(session)
-    if entry is None:
-        _SESSIONS.pop(key, None)
-        return _response(event_id=req.event_id, overlay=None, ok=False, message="Entry was removed.")
+        enriched = _enrich_entry_from_series(
+            int(session["entry_id"]), series, facts, entry=entry
+        )
+        if enriched is not None and enriched is not entry:
+            entry = enriched
+            session["progress"] = int(entry.get("progress") or 0)
+            session["total_units"] = entry.get("total_units")
+            session["entry_status"] = entry.get("status")
 
     client_epoch = _epochs_for_request(req.epochs, int(entry["id"]))
     stale = bool(client_epoch < epoch)
@@ -2007,6 +2055,8 @@ def on_tracking_uninstalled() -> None:
         _SESSIONS.clear()
         _TAB_CONTEXT.clear()
         _RATE_LIMITS.clear()
+        _EVENT_CLEANUP_STATE["at"] = time.monotonic()
+        _EVENT_CLEANUP_STATE["stores"] = 0
 
 
 def mobile_status() -> dict[str, Any]:

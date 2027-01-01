@@ -142,6 +142,7 @@ def _dir_size(path: Path) -> int:
     return total
 
 
+_STORAGE_CACHE_TTL_SECONDS = 30.0
 _STORAGE_CACHE: dict[str, Any] = {"at": 0.0, "bytes": 0, "root": ""}
 
 
@@ -152,7 +153,7 @@ def storage_bytes(*, force: bool = False) -> int:
         not force
         and int(_STORAGE_CACHE.get("bytes") or 0) > 0
         and _STORAGE_CACHE.get("root") == root
-        and now - float(_STORAGE_CACHE.get("at") or 0) < 5.0
+        and now - float(_STORAGE_CACHE.get("at") or 0) < _STORAGE_CACHE_TTL_SECONDS
     ):
         return int(_STORAGE_CACHE.get("bytes") or 0)
     total = _dir_size(profile_dir()) + _dir_size(adblock_dir())
@@ -176,19 +177,22 @@ def _feature_state(choice: str, installed: bool) -> str:
     return "not_installed"
 
 
-def _read_feature() -> dict[str, Any]:
-    with read_session() as conn:
-        choice = str(get_setting(conn, "tracking_choice", "unset") or "unset")
-        installed = str(get_setting(conn, "tracking_installed", "0") or "0") == "1"
+def _read_feature(conn: Any | None = None) -> dict[str, Any]:
+    if conn is None:
+        with read_session() as own_conn:
+            return _read_feature(own_conn)
+    choice = str(get_setting(conn, "tracking_choice", "unset") or "unset")
+    installed = str(get_setting(conn, "tracking_installed", "0") or "0") == "1"
     state = _feature_state(choice, installed)
+    storage = storage_bytes()
     return {
         "choice": choice,
         "installed": installed,
         "enabled": state == "enabled",
         "state": state,
         "browser_available": browser_available(),
-        "storage_bytes": storage_bytes(),
-        "storage_mb": round(storage_bytes() / (1024 * 1024), 2),
+        "storage_bytes": storage,
+        "storage_mb": round(storage / (1024 * 1024), 2),
         "browser_label": "Microsoft Edge WebView2",
         "sources": [
             {
@@ -356,28 +360,30 @@ def remember_season_link(
         )
 
 
-def list_links() -> list[dict[str, Any]]:
-    with read_session() as conn:
-        rows = conn.execute(
-            "SELECT link.*, entry.title AS entry_title, entry.media_type AS media_type, "
-            "entry.progress AS progress, entry.total_units AS total_units, "
-            "(SELECT sl.season_index FROM tracking_season_links AS sl "
-            " WHERE sl.entry_id = link.entry_id AND sl.source = link.source "
-            " AND sl.series_key = link.series_key ORDER BY sl.season_index LIMIT 1) AS season_index, "
-            "(SELECT sl.season_title FROM tracking_season_links AS sl "
-            " WHERE sl.entry_id = link.entry_id AND sl.source = link.source "
-            " AND sl.series_key = link.series_key ORDER BY sl.season_index LIMIT 1) AS season_title "
-            "FROM tracking_links AS link JOIN media_entries AS entry ON entry.id = link.entry_id "
-            "ORDER BY link.updated_at DESC, link.id DESC"
-        ).fetchall()
-        result = []
-        for row in rows:
-            data = _row_to_link(row)
-            data["entry_title"] = row["entry_title"]
-            data["media_type"] = row["media_type"]
-            data["progress"] = int(row["progress"] or 0)
-            data["total_units"] = row["total_units"]
-            result.append(data)
+def list_links(conn: Any | None = None) -> list[dict[str, Any]]:
+    if conn is None:
+        with read_session() as own_conn:
+            return list_links(own_conn)
+    rows = conn.execute(
+        "SELECT link.*, entry.title AS entry_title, entry.media_type AS media_type, "
+        "entry.progress AS progress, entry.total_units AS total_units, "
+        "(SELECT sl.season_index FROM tracking_season_links AS sl "
+        " WHERE sl.entry_id = link.entry_id AND sl.source = link.source "
+        " AND sl.series_key = link.series_key ORDER BY sl.season_index LIMIT 1) AS season_index, "
+        "(SELECT sl.season_title FROM tracking_season_links AS sl "
+        " WHERE sl.entry_id = link.entry_id AND sl.source = link.source "
+        " AND sl.series_key = link.series_key ORDER BY sl.season_index LIMIT 1) AS season_title "
+        "FROM tracking_links AS link JOIN media_entries AS entry ON entry.id = link.entry_id "
+        "ORDER BY link.updated_at DESC, link.id DESC"
+    ).fetchall()
+    result = []
+    for row in rows:
+        data = _row_to_link(row)
+        data["entry_title"] = row["entry_title"]
+        data["media_type"] = row["media_type"]
+        data["progress"] = int(row["progress"] or 0)
+        data["total_units"] = row["total_units"]
+        result.append(data)
     return result
 
 
@@ -1130,16 +1136,18 @@ def _session_summary(session: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
-def _recent_events(limit: int = 20) -> list[dict[str, Any]]:
-    with read_session() as conn:
-        rows = conn.execute(
-            "SELECT event.*, entry.title AS entry_title, entry.media_type AS media_type, "
-            "entry.progress AS entry_progress, entry.user_completed AS entry_completed "
-            "FROM tracking_events AS event "
-            "LEFT JOIN media_entries AS entry ON entry.id = event.entry_id "
-            "ORDER BY event.id DESC LIMIT ?",
-            (int(limit),),
-        ).fetchall()
+def _recent_events(limit: int = 20, conn: Any | None = None) -> list[dict[str, Any]]:
+    if conn is None:
+        with read_session() as own_conn:
+            return _recent_events(limit, own_conn)
+    rows = conn.execute(
+        "SELECT event.*, entry.title AS entry_title, entry.media_type AS media_type, "
+        "entry.progress AS entry_progress, entry.user_completed AS entry_completed "
+        "FROM tracking_events AS event "
+        "LEFT JOIN media_entries AS entry ON entry.id = event.entry_id "
+        "ORDER BY event.id DESC LIMIT ?",
+        (int(limit),),
+    ).fetchall()
     events: list[dict[str, Any]] = []
     latest_progress_by_entry: dict[int, int] = {}
     for row in rows:
@@ -1168,16 +1176,24 @@ def _recent_events(limit: int = 20) -> list[dict[str, Any]]:
     return events
 
 
-def _revision() -> int:
-    with read_session() as conn:
-        event_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_events").fetchone()["m"]
-        link_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_links").fetchone()["m"]
+def _revision(conn: Any | None = None) -> int:
+    if conn is None:
+        with read_session() as own_conn:
+            return _revision(own_conn)
+    event_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_events").fetchone()["m"]
+    link_max = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM tracking_links").fetchone()["m"]
     return int(event_max) * 1000 + int(link_max)
 
 
 def status_payload() -> dict[str, Any]:
     global _SESSION, _PROCESS
-    feature = _read_feature()
+    # Polling clients call this frequently; one read connection covers the
+    # feature flags, links, activity log and revision instead of four.
+    with read_session() as conn:
+        feature = _read_feature(conn)
+        links = list_links(conn)
+        events = _recent_events(conn=conn)
+        revision = _revision(conn)
     process_alive = _PROCESS is not None and _PROCESS.poll() is None
     with _LOCK:
         if _SESSION is not None and not process_alive:
@@ -1189,9 +1205,9 @@ def status_payload() -> dict[str, Any]:
     return {
         **feature,
         "active_session": summary,
-        "links": list_links(),
-        "events": _recent_events(),
-        "revision": _revision(),
+        "links": links,
+        "events": events,
+        "revision": revision,
         "browser_error": browser_error,
         "adblock": {
             "enabled": True,
@@ -1840,7 +1856,7 @@ def _unit_label(
     return base
 
 
-def progress_epoch(entry_id: int) -> int:
+def progress_epoch(entry_id: int, conn: Any | None = None) -> int:
     """Per-entry epoch bumped when an automatic progress update is undone.
 
     Mobile clients attach the epoch they last saw to queued observations.  A
@@ -1848,11 +1864,13 @@ def progress_epoch(entry_id: int) -> int:
     reapplying the undone progress when the phone reconnects.
     """
 
-    with read_session() as conn:
-        row = conn.execute(
-            "SELECT epoch FROM tracking_progress_epochs WHERE entry_id = ?",
-            (int(entry_id),),
-        ).fetchone()
+    if conn is None:
+        with read_session() as own_conn:
+            return progress_epoch(entry_id, own_conn)
+    row = conn.execute(
+        "SELECT epoch FROM tracking_progress_epochs WHERE entry_id = ?",
+        (int(entry_id),),
+    ).fetchone()
     return int(row["epoch"] or 0) if row else 0
 
 
