@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -47,6 +48,7 @@ class BrowserActivity : Activity() {
 
     private lateinit var toolbar: LinearLayout
     private lateinit var geckoView: GeckoView
+    private lateinit var pageNotice: TextView
     private lateinit var titleText: TextView
     private lateinit var tabsButton: Button
     private lateinit var backButton: Button
@@ -119,10 +121,38 @@ class BrowserActivity : Activity() {
         toolbar.addView(home)
         root.addView(toolbar)
 
+        val browserFrame = FrameLayout(this)
         geckoView = GeckoView(this)
-        geckoView.setViewBackend(GeckoView.BACKEND_TEXTURE_VIEW)
-        root.addView(
+        // Keep GeckoView's default SurfaceView backend: the TextureView backend
+        // can stay black on some Android devices/GPUs.  The notice sits above
+        // the page so startup/network failures are visible instead of an
+        // unexplained black area.
+        browserFrame.addView(
             geckoView,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        )
+        pageNotice = TextView(this).apply {
+            text = "Starting browser..."
+            textSize = 13f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                setColor(0xB3000000.toInt())
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        browserFrame.addView(
+            pageNotice,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            ).apply { setMargins(dp(16), dp(16), dp(16), 0) }
+        )
+        root.addView(
+            browserFrame,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         )
         setContentView(root)
@@ -173,10 +203,20 @@ class BrowserActivity : Activity() {
         return tab
     }
 
+    private fun showPageNotice(text: String) {
+        pageNotice.text = text
+        pageNotice.visibility = View.VISIBLE
+    }
+
+    private fun hidePageNotice() {
+        pageNotice.visibility = View.GONE
+    }
+
     private fun openNewTab(url: String) {
         if (fullscreen) setFullscreen(false)
         val tab = createTabObject(url)
         activateTab(tabs.indexOf(tab))
+        showPageNotice("Loading...\n$url")
         tab.session.loadUri(url)
     }
 
@@ -189,6 +229,7 @@ class BrowserActivity : Activity() {
         }
         activeIndex = index
         geckoView.setSession(tab.session)
+        hidePageNotice()
         updateToolbar()
     }
 
@@ -221,7 +262,12 @@ class BrowserActivity : Activity() {
 
             override fun onCrash(session: GeckoSession) {
                 Toast.makeText(this@BrowserActivity, "Page renderer crashed. Reloading...", Toast.LENGTH_SHORT).show()
+                showPageNotice("Page renderer crashed. Reloading...")
                 tab.session.reload()
+            }
+
+            override fun onFirstContentfulPaint(session: GeckoSession) {
+                if (activeTab() === tab) hidePageNotice()
             }
         }
         tab.session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -256,6 +302,26 @@ class BrowserActivity : Activity() {
                 }
             }
 
+            override fun onLoadError(
+                session: GeckoSession,
+                uri: String?,
+                error: org.mozilla.geckoview.WebRequestError,
+            ): GeckoResult<String>? {
+                if (activeTab() === tab) {
+                    val detail = when (error.category) {
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_SECURITY -> "security error"
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_NETWORK -> "network error"
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_CONTENT -> "content error"
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_URI -> "invalid address"
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_PROXY -> "proxy error"
+                        org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_SAFEBROWSING -> "blocked by safe browsing"
+                        else -> "unknown error"
+                    }
+                    showPageNotice("Could not load page ($detail).\n${uri ?: tab.url}\nUse Reload to try again.")
+                }
+                return null
+            }
+
             override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
                 val target = uri
                 if (!target.startsWith("http://") && !target.startsWith("https://")) {
@@ -286,11 +352,19 @@ class BrowserActivity : Activity() {
         }
         tab.session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                if (activeTab() === tab) updateToolbar()
+                if (activeTab() === tab) {
+                    showPageNotice("Loading...\n$url")
+                    updateToolbar()
+                }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                if (activeTab() === tab) updateToolbar()
+                if (activeTab() === tab) {
+                    if (success) hidePageNotice() else if (pageNotice.text.startsWith("Loading")) {
+                        showPageNotice("Page did not finish loading.\nUse Reload to try again.")
+                    }
+                    updateToolbar()
+                }
             }
         }
     }
