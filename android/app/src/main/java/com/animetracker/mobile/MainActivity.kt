@@ -1356,6 +1356,7 @@ class MainActivity : Activity() {
                         sheet.dismiss()
                         Toast.makeText(this, "Paired with desktop", Toast.LENGTH_SHORT).show()
                         app.sync.syncAsync(forced = true)
+                        app.updater.checkForUpdate(manual = false)
                         refresh()
                     } else {
                         pair.isEnabled = true
@@ -1426,6 +1427,7 @@ class MainActivity : Activity() {
         val open = ui.button("Open settings", Ui.ButtonKind.PRIMARY, R.drawable.ic_settings, heightDp = 40, textSize = 12.5f) {
             sheet.dismiss()
             try {
+                app.updater.notePermissionSettingsOpened()
                 startActivity(app.updater.installPermissionIntent())
             } catch (_: Exception) {
                 Toast.makeText(this, "Could not open Android settings.", Toast.LENGTH_SHORT).show()
@@ -1629,6 +1631,7 @@ class MainActivity : Activity() {
             sheet.dismiss()
             app.prefs.clearPairing(keepServer = true)
             app.sync.clearLocalState()
+            app.updater.reset()
             refresh()
         }
         sheet.addActionRow(cancel, unpair)

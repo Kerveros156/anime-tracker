@@ -23,8 +23,11 @@ cloud service or relay.
   version code and an `app-debug.json` manifest (size + SHA-256). While the
   phone is paired, the app checks the desktop for a newer APK, downloads it
   over the same LAN/Tailscale connection, verifies the checksum, and opens
-  Android's update installer. **Settings -> App update** also has a manual
-  **Check for updates** button.
+  Android's update installer. Interrupted downloads resume with HTTP Range
+  requests, a verified download is remembered across app restarts, and a
+  previous version is not offered again after you choose Later or cancel the
+  installer (new builds still prompt). **Settings -> App update** also has a
+  manual **Check for updates** button.
 - Shared tracking content script from `../mobile-extension/` (copied into
   `app/src/main/assets/extension/`).
 - Durable SQLite outbox and response cache with offline coalescing.
@@ -58,7 +61,11 @@ Install it on an Android 7.0+ phone with `adb install -r app/build/outputs/apk/d
 or by copying the APK to the phone and allowing installs from unknown sources.
 
 GeckoView is pinned to `142.0.20250827004350` because newer GeckoView releases
-require a newer compile SDK than 35.
+require a newer compile SDK than 35. The APK includes only the ARM ABIs used
+by real phones (`arm64-v8a` and `armeabi-v7a`), which cuts the APK roughly in
+half compared with bundling emulator x86 libraries; use an ARM emulator image
+or add the x86 filters back temporarily if you need to test on an x86
+emulator.
 
 ## Use
 

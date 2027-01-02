@@ -46,9 +46,13 @@ class Prefs(context: Context) {
         get() = sp.getLong("update_ignored_code", 0L)
         set(value) = sp.edit().putLong("update_ignored_code", value).apply()
 
-    var updateIgnoredAt: Long
-        get() = sp.getLong("update_ignored_at", 0L)
-        set(value) = sp.edit().putLong("update_ignored_at", value).apply()
+    var updateRetryAt: Long
+        get() = sp.getLong("update_retry_at", 0L)
+        set(value) = sp.edit().putLong("update_retry_at", value).apply()
+
+    var updateReadyInfo: String
+        get() = sp.getString("update_ready_info", "") ?: ""
+        set(value) = sp.edit().putString("update_ready_info", value).apply()
 
     val isPaired: Boolean
         get() = serverUrl.isNotBlank() && token.isNotBlank()

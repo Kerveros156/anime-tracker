@@ -37,6 +37,7 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 Toast.makeText(context, "Anime Tracker updated", Toast.LENGTH_SHORT).show()
             }
             else -> {
+                val cancelled = status == PackageInstaller.STATUS_FAILURE_ABORTED
                 val detail = when (status) {
                     PackageInstaller.STATUS_FAILURE_ABORTED -> "Update cancelled."
                     PackageInstaller.STATUS_FAILURE_BLOCKED -> "Update blocked by the system."
@@ -47,8 +48,10 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                     PackageInstaller.STATUS_FAILURE_TIMEOUT -> "The update timed out."
                     else -> message.takeIf { it.isNotBlank() } ?: "Update failed."
                 }
-                app.updater.onInstallFailed(detail)
-                Toast.makeText(context, detail, Toast.LENGTH_SHORT).show()
+                app.updater.onInstallFailed(detail, userCancelled = cancelled)
+                if (!cancelled) {
+                    Toast.makeText(context, detail, Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }

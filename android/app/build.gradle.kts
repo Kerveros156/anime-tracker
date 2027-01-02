@@ -12,7 +12,7 @@ plugins {
 // Every build gets a strictly newer versionCode so the app can install
 // updates from the desktop app without uninstalling the old copy.
 val buildStamp = ((System.currentTimeMillis() - 1577836800000L) / 1000L).toInt()
-val buildVersionName = "0.2." + SimpleDateFormat("yyyyMMdd.HHmm", Locale.US).apply {
+val buildVersionName = "0.2." + SimpleDateFormat("yyyyMMdd.HHmmss", Locale.US).apply {
     timeZone = TimeZone.getTimeZone("UTC")
 }.format(Date())
 
@@ -26,6 +26,13 @@ android {
         targetSdk = 34
         versionCode = buildStamp
         versionName = buildVersionName
+
+        // GeckoView ships native libraries for four ABIs (~314 MB APK).
+        // Real phones are ARM; keeping only ARM ABIs halves every update
+        // download while still covering older 32-bit devices.
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     buildTypes {

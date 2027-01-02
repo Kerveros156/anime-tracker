@@ -639,6 +639,13 @@ def test_android_update_metadata_and_apk_download(
     )
     assert apk_res.headers.get("x-update-version-code") == "220000001"
 
+    resumed = mobile_client.get(
+        latest["apk_url"],
+        headers={**auth_headers(token), "Range": "bytes=5-"},
+    )
+    assert resumed.status_code == 206
+    assert resumed.content == apk_bytes[5:]
+
     sidecar.unlink()
     missing = mobile_client.get(
         "/api/mobile/v1/android/latest", headers=auth_headers(token)
