@@ -43,6 +43,8 @@ Phone tracking is optional. It uses the same matching, progress, undo, and seaso
 
 While the desktop app is closed, observations are kept in an on-phone SQLite queue. The app shows a low-priority "waiting for desktop" notification and retries automatically (with a WorkManager fallback) until the desktop app is opened and accepts the queue. Watching/reading pages can still be browsed offline; progress, chapter-end dwell, one-unit undo, season links, and AnimePahe numbering match the desktop behavior. A **Sync now** button is available on the home screen.
 
+Once paired, the phone also checks the desktop app for newer Android builds over the same connection. The desktop serves its latest `android/app/build/outputs/apk/debug/app-debug.apk` (with its SHA-256 manifest), and the phone downloads it, verifies the checksum, and opens Android's update prompt. The first update asks once for permission to install updates from Anime Tracker; later updates need only the standard confirmation. You can also tap **Settings → App update → Check for updates**.
+
 **3. Connect and pair**
 
 Use one of the addresses shown under **Settings → Phone tracking**.

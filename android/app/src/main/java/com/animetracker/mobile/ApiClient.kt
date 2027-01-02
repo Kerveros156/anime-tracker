@@ -36,6 +36,10 @@ class ApiClient {
         return request(serverUrl, "/api/mobile/v1/library", "GET", null, token, 3500, 12000)
     }
 
+    fun androidUpdate(serverUrl: String, token: String): ApiResult {
+        return request(serverUrl, "/api/mobile/v1/android/latest", "GET", null, token, 3500, 8000)
+    }
+
     fun event(serverUrl: String, token: String, kind: String, payload: JSONObject): ApiResult {
         val path = if (kind == "action") "/api/mobile/v1/action" else "/api/mobile/v1/observe"
         return request(serverUrl, path, "POST", payload, token, 3500, 14000)

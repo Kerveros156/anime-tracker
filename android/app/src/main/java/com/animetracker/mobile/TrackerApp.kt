@@ -42,6 +42,8 @@ class TrackerApp : Application() {
         NativeBridge(this, runtime).also { it.ensureExtension() }
     }
 
+    val updater: Updater by lazy { Updater(this) }
+
     override fun onCreate() {
         super.onCreate()
         // GeckoView starts its content processes through services declared in

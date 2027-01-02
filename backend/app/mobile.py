@@ -19,6 +19,7 @@ import hmac
 import ipaddress
 import json
 import logging
+import os
 import secrets
 import socket
 import threading
@@ -26,12 +27,13 @@ import time
 import uuid
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import uvicorn
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError
 
 from . import anilist, config, entries, tracking
@@ -60,6 +62,7 @@ _THREAD: threading.Thread | None = None
 _LAST_ERROR: str | None = None
 _RATE_LIMITS: dict[str, deque[float]] = defaultdict(deque)
 _EVENT_CLEANUP_STATE = {"at": time.monotonic(), "stores": 0}
+_ANDROID_UPDATE_CACHE: dict[str, Any] = {"key": None, "info": None}
 
 # (device_id, tab_id) -> tracking session dict
 _SESSIONS: dict[tuple[str, str], dict[str, Any]] = {}
@@ -2299,6 +2302,104 @@ def process_action(device: dict[str, Any], data: dict[str, Any]) -> dict[str, An
 
 
 # ---------------------------------------------------------------------------
+# Android app self-update (served from the desktop build output)
+# ---------------------------------------------------------------------------
+
+
+def _android_apk_path() -> Path | None:
+    """Locate the newest Android build the desktop can hand to a paired phone."""
+
+    candidates: list[Path] = []
+    override = os.getenv("ANIME_TRACKER_ANDROID_APK", "").strip()
+    if override:
+        candidates.append(Path(override).expanduser())
+    candidates.extend(
+        [
+            config.ROOT_DIR / "android" / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk",
+            config.bundle_dir() / "android" / "app-debug.apk",
+            config.data_dir() / "android" / "app-debug.apk",
+        ]
+    )
+    for candidate in candidates:
+        try:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                return candidate.resolve()
+        except OSError:
+            continue
+    return None
+
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _android_update_info() -> dict[str, Any]:
+    """Metadata for the Android build currently sitting in the project folder."""
+
+    path = _android_apk_path()
+    if path is None:
+        return {
+            "ok": True,
+            "available": False,
+            "error": "No Android build is available on this computer yet.",
+        }
+    try:
+        stat = path.stat()
+    except OSError:
+        return {
+            "ok": True,
+            "available": False,
+            "error": "The Android build could not be read.",
+        }
+    sidecar = path.with_suffix(".json")
+    try:
+        sidecar_stat = sidecar.stat()
+        sidecar_key = f"{sidecar_stat.st_mtime_ns}:{sidecar_stat.st_size}"
+    except OSError:
+        sidecar_key = "-"
+    cache_key = f"{path}:{stat.st_mtime_ns}:{stat.st_size}:{sidecar_key}"
+    cached = _ANDROID_UPDATE_CACHE.get("info")
+    if _ANDROID_UPDATE_CACHE.get("key") == cache_key and isinstance(cached, dict):
+        return dict(cached)
+
+    meta: dict[str, Any] = {}
+    if sidecar.is_file():
+        try:
+            parsed = json.loads(sidecar.read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                meta = parsed
+        except Exception:
+            meta = {}
+    try:
+        version_code = int(meta.get("version_code") or 0)
+    except (TypeError, ValueError):
+        version_code = 0
+    if version_code <= 0:
+        return {
+            "ok": True,
+            "available": False,
+            "error": "The Android build is missing update metadata. Rebuild the APK.",
+        }
+    info = {
+        "ok": True,
+        "available": True,
+        "version_code": version_code,
+        "version_name": str(meta.get("version_name") or "").strip(),
+        "size": stat.st_size,
+        "sha256": _file_sha256(path),
+        "built_at": str(meta.get("built_at") or "").strip(),
+        "apk_url": f"/api/mobile/v1/android/app.apk?v={version_code}",
+    }
+    _ANDROID_UPDATE_CACHE["key"] = cache_key
+    _ANDROID_UPDATE_CACHE["info"] = info
+    return dict(info)
+
+
+# ---------------------------------------------------------------------------
 # Separate mobile FastAPI app/listener
 # ---------------------------------------------------------------------------
 
@@ -2388,6 +2489,37 @@ def create_mobile_app() -> FastAPI:
             return JSONResponse(status_code=429, content={"detail": {"code": "rate_limited", "message": "Too many requests."}})
         payload = await asyncio.to_thread(build_library_payload)
         return payload
+
+    @mobile_app.get("/api/mobile/v1/android/latest")
+    async def mobile_android_latest(request: Request):
+        device = _require_bearer(request)
+        if not _rate_limit(f"update:{device['id']}", REQUEST_RATE_LIMIT):
+            return JSONResponse(status_code=429, content={"detail": {"code": "rate_limited", "message": "Too many requests."}})
+        return await asyncio.to_thread(_android_update_info)
+
+    @mobile_app.get("/api/mobile/v1/android/app.apk")
+    async def mobile_android_apk(request: Request):
+        device = _require_bearer(request)
+        if not _rate_limit(f"apk:{device['id']}", 60):
+            return JSONResponse(status_code=429, content={"detail": {"code": "rate_limited", "message": "Too many requests."}})
+        path = await asyncio.to_thread(_android_apk_path)
+        if path is None:
+            return JSONResponse(
+                status_code=404,
+                content={
+                    "detail": {
+                        "code": "android_build_missing",
+                        "message": "No Android build is available on this computer yet.",
+                    }
+                },
+            )
+        info = await asyncio.to_thread(_android_update_info)
+        return FileResponse(
+            str(path),
+            media_type="application/vnd.android.package-archive",
+            filename="AnimeTracker-Android.apk",
+            headers={"X-Update-Version-Code": str(info.get("version_code") or 0)},
+        )
 
     @mobile_app.post("/api/mobile/v1/pair")
     async def mobile_pair(request: Request):

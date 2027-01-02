@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import socket
@@ -590,6 +591,59 @@ def test_mobile_library_lists_entries_and_launches_target_unit(
     assert unit["ok"] is True
     assert unit["tracked"] is True
     assert unit["navigate"] is None
+
+
+def test_android_update_metadata_and_apk_download(
+    client, mobile_client, mobile_env, monkeypatch, tmp_path
+):
+    enable_mobile(client, monkeypatch)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    apk = tmp_path / "app-debug.apk"
+    apk_bytes = b"fake android apk payload"
+    apk.write_bytes(apk_bytes)
+    sidecar = apk.with_suffix(".json")
+    sidecar.write_text(
+        json.dumps(
+            {
+                "version_code": 220000001,
+                "version_name": "0.2.20270102.1530",
+                "size": len(apk_bytes),
+                "sha256": hashlib.sha256(apk_bytes).hexdigest(),
+                "built_at": "2027-01-02T15:30:00Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ANIME_TRACKER_ANDROID_APK", str(apk))
+
+    assert mobile_client.get("/api/mobile/v1/android/latest").status_code == 401
+    assert mobile_client.get("/api/mobile/v1/android/app.apk").status_code == 401
+
+    latest_res = mobile_client.get(
+        "/api/mobile/v1/android/latest", headers=auth_headers(token)
+    )
+    assert latest_res.status_code == 200, latest_res.text
+    latest = latest_res.json()
+    assert latest["available"] is True
+    assert latest["version_code"] == 220000001
+    assert latest["version_name"] == "0.2.20270102.1530"
+    assert latest["size"] == len(apk_bytes)
+    assert latest["sha256"] == hashlib.sha256(apk_bytes).hexdigest()
+    assert latest["apk_url"].startswith("/api/mobile/v1/android/app.apk")
+
+    apk_res = mobile_client.get(latest["apk_url"], headers=auth_headers(token))
+    assert apk_res.status_code == 200
+    assert apk_res.content == apk_bytes
+    assert apk_res.headers["content-type"].startswith(
+        "application/vnd.android.package-archive"
+    )
+    assert apk_res.headers.get("x-update-version-code") == "220000001"
+
+    sidecar.unlink()
+    missing = mobile_client.get(
+        "/api/mobile/v1/android/latest", headers=auth_headers(token)
+    ).json()
+    assert missing["available"] is False
 
 
 def test_unmatched_series_can_be_added_as_new_entry_and_tracked(

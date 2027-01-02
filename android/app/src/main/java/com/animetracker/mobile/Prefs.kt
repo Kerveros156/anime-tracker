@@ -38,6 +38,18 @@ class Prefs(context: Context) {
         get() = sp.getString("last_pairing_code", "") ?: ""
         set(value) = sp.edit().putString("last_pairing_code", value).apply()
 
+    var updateLastCheckAt: Long
+        get() = sp.getLong("update_last_check_at", 0L)
+        set(value) = sp.edit().putLong("update_last_check_at", value).apply()
+
+    var updateIgnoredCode: Long
+        get() = sp.getLong("update_ignored_code", 0L)
+        set(value) = sp.edit().putLong("update_ignored_code", value).apply()
+
+    var updateIgnoredAt: Long
+        get() = sp.getLong("update_ignored_at", 0L)
+        set(value) = sp.edit().putLong("update_ignored_at", value).apply()
+
     val isPaired: Boolean
         get() = serverUrl.isNotBlank() && token.isNotBlank()
 

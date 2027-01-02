@@ -22,6 +22,7 @@ import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Locale
 
 class MainActivity : Activity() {
     private val app: TrackerApp get() = application as TrackerApp
@@ -48,12 +49,20 @@ class MainActivity : Activity() {
     private var queryText = ""
     private var allEntries: JSONArray = JSONArray()
     private var lastContentSig = ""
+    private var resumed = false
+    private var settingsUpdateStatus: TextView? = null
+    private var settingsSheet: SheetDialog? = null
+    private var permissionSheet: SheetDialog? = null
 
     private val main = Handler(Looper.getMainLooper())
     private val busListener: () -> Unit = { refresh() }
+    private val updateListener: (UpdateState) -> Unit = { next -> renderUpdateState(next) }
     private val pollRunnable = object : Runnable {
         override fun run() {
-            if (app.prefs.isPaired) app.sync.syncAsync()
+            if (app.prefs.isPaired) {
+                app.sync.syncAsync()
+                app.updater.checkForUpdate(manual = false)
+            }
             refresh()
             main.postDelayed(this, 20000)
         }
@@ -83,13 +92,39 @@ class MainActivity : Activity() {
     override fun onStart() {
         super.onStart()
         SyncBus.addListener(busListener)
+        app.updater.addListener(updateListener)
         main.post(pollRunnable)
         refresh()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        resumed = true
+        if (app.prefs.isPaired) {
+            app.updater.onActivityResumed()
+            app.updater.checkForUpdate(manual = false)
+        }
+        val current = app.updater.state
+        settingsUpdateStatus?.let { tv ->
+            val (text, color) = describeUpdateState(current)
+            tv.text = text
+            tv.setTextColor(color)
+        }
+        when (current) {
+            is UpdateState.Ready -> if (!isFinishing && !isDestroyed) app.updater.installReady(this)
+            else -> {}
+        }
+    }
+
+    override fun onPause() {
+        resumed = false
+        super.onPause()
     }
 
     override fun onStop() {
         super.onStop()
         SyncBus.removeListener(busListener)
+        app.updater.removeListener(updateListener)
         main.removeCallbacks(pollRunnable)
     }
 
@@ -1338,6 +1373,75 @@ class MainActivity : Activity() {
         sheet.show()
     }
 
+    private fun describeUpdateState(state: UpdateState): Pair<String, Int> {
+        return when (state) {
+            is UpdateState.Idle -> "Updates come from your desktop app over the same connection." to Palette.INK_500
+            is UpdateState.Checking -> "Checking the desktop for a newer build…" to Palette.INK_500
+            is UpdateState.UpToDate -> "You're running the latest build." to Palette.EMERALD_DEEP
+            is UpdateState.NeedsPermission -> "Version ${state.info.versionName} is ready — allow installs from Anime Tracker in Android settings." to Palette.AMBER_DARK
+            is UpdateState.Downloading -> {
+                val pct = if (state.total > 0) ((state.bytes * 100) / state.total).coerceIn(0, 100) else 0
+                val mb = state.bytes / (1024.0 * 1024.0)
+                val totalMb = state.total / (1024.0 * 1024.0)
+                val progress = if (state.total > 0) {
+                    String.format(Locale.US, "%.0f / %.0f MB", mb, totalMb)
+                } else {
+                    String.format(Locale.US, "%.0f MB", mb)
+                }
+                "Downloading ${state.info.versionName} — $pct% ($progress)" to Palette.INK_700
+            }
+            is UpdateState.Ready -> "Update downloaded — opening Android's installer…" to Palette.INK_700
+            is UpdateState.Installing -> "Confirm the update in Android's installer…" to Palette.INK_700
+            is UpdateState.Failed -> state.message to Palette.AMBER_DARK
+        }
+    }
+
+    private fun renderUpdateState(next: UpdateState) {
+        settingsUpdateStatus?.let { tv ->
+            val (text, color) = describeUpdateState(next)
+            tv.text = text
+            tv.setTextColor(color)
+        }
+        if (isFinishing || isDestroyed) return
+        when (next) {
+            is UpdateState.NeedsPermission -> showInstallPermissionSheet(next.info)
+            is UpdateState.Ready -> if (resumed) app.updater.installReady(this)
+            else -> {}
+        }
+    }
+
+    private fun showInstallPermissionSheet(info: UpdateInfo) {
+        if (permissionSheet?.dialog?.isShowing == true) return
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "APP UPDATE",
+            "Allow app updates",
+            "Anime Tracker ${info.versionName} is ready. Android asks once for permission to install updates from this app; after that, new builds install with one confirmation.",
+        )
+        val later = ui.button("Later", Ui.ButtonKind.GHOST, heightDp = 40, textSize = 12.5f) {
+            app.updater.ignoreCurrentForAuto()
+            sheet.dismiss()
+        }
+        val open = ui.button("Open settings", Ui.ButtonKind.PRIMARY, R.drawable.ic_settings, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+            try {
+                startActivity(app.updater.installPermissionIntent())
+            } catch (_: Exception) {
+                Toast.makeText(this, "Could not open Android settings.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        sheet.addActionRow(later, open)
+        sheet.dialog.setOnCancelListener {
+            app.updater.ignoreCurrentForAuto()
+        }
+        sheet.dialog.setOnDismissListener {
+            if (permissionSheet === sheet) permissionSheet = null
+        }
+        permissionSheet = sheet
+        sheet.show()
+    }
+
     private fun showSettingsDialog() {
         val paired = app.prefs.isPaired
         val sheet = SheetDialog(
@@ -1351,6 +1455,11 @@ class MainActivity : Activity() {
                 "Not paired yet. Pair this phone with a one-time code from the desktop app."
             },
         )
+        settingsSheet = sheet
+        sheet.dialog.setOnDismissListener {
+            settingsUpdateStatus = null
+            if (settingsSheet === sheet) settingsSheet = null
+        }
         val urlInput = ui.field(
             "http://192.168.1.20:8765",
             app.prefs.serverUrl,
@@ -1463,6 +1572,41 @@ class MainActivity : Activity() {
         stackSheetButton(sheet, test, 8)
         stackSheetButton(sheet, pair, 8)
         stackSheetButton(sheet, unpair, 8)
+
+        sheet.addSpacer(18)
+        sheet.add(ui.horizontalRuleWithEyebrow("App update"))
+        sheet.add(ui.mono(
+            "INSTALLED BUILD ${app.updater.currentVersionName().ifBlank { "?" }}",
+            9.5f,
+            Palette.INK_400,
+        ).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(8) }
+        })
+        val updateStatus = ui.body("", 12f, Palette.INK_500).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(5) }
+        }
+        val (initialText, initialColor) = describeUpdateState(app.updater.state)
+        updateStatus.text = initialText
+        updateStatus.setTextColor(initialColor)
+        sheet.add(updateStatus)
+        settingsUpdateStatus = updateStatus
+        val checkUpdate = ui.button(
+            "Check for updates",
+            Ui.ButtonKind.SOFT,
+            R.drawable.ic_refresh,
+            heightDp = 40,
+            textSize = 12.5f,
+        ) {
+            app.updater.checkForUpdate(manual = true)
+        }
+        stackSheetButton(sheet, checkUpdate, 8)
+
         val close = ui.button("Close", Ui.ButtonKind.GHOST, heightDp = 38, textSize = 12f) {
             sheet.dismiss()
         }

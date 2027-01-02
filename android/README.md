@@ -19,6 +19,12 @@ cloud service or relay.
 - Built-in GeckoView browser with a paper toolbar, loading progress bar, tabs,
   fullscreen video, ad/popup hiding, and a page overlay for confirmations,
   manual marks, and undo.
+- Automatic app updates from the paired desktop: every build gets a new
+  version code and an `app-debug.json` manifest (size + SHA-256). While the
+  phone is paired, the app checks the desktop for a newer APK, downloads it
+  over the same LAN/Tailscale connection, verifies the checksum, and opens
+  Android's update installer. **Settings -> App update** also has a manual
+  **Check for updates** button.
 - Shared tracking content script from `../mobile-extension/` (copied into
   `app/src/main/assets/extension/`).
 - Durable SQLite outbox and response cache with offline coalescing.
