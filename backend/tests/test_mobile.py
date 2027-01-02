@@ -1474,3 +1474,114 @@ def test_lookup_requires_exact_anilist_title_match_and_groups_anime(client, monk
     assert grouped["total_units"] == 1100
     assert "Comedy" in grouped["genres"]
     assert calls[0][1] == "MANGA" and calls[1][1] == "ANIME"
+
+
+def test_site_title_cleanup_strips_page_suffixes_without_breaking_real_titles():
+    assert (
+        tracking._clean_site_title(
+            "Watch More than a Married Couple, but Not Lovers. - 1 Online",
+            tracking.ANIME_SOURCE,
+        )
+        == "More than a Married Couple, but Not Lovers."
+    )
+    assert (
+        tracking._clean_site_title("Foo Episode 12 Online", tracking.ANIME_SOURCE)
+        == "Foo"
+    )
+    assert (
+        tracking._clean_site_title("Foo | AnimePahe", tracking.ANIME_SOURCE) == "Foo"
+    )
+    assert (
+        tracking._clean_site_title("Read or Die", tracking.MANGA_SOURCE)
+        == "Read or Die"
+    )
+    assert (
+        tracking._clean_site_title("Foo - Chapter 12 Online", tracking.MANGA_SOURCE)
+        == "Foo"
+    )
+    assert tracking._clean_site_title("Mob Psycho 100", tracking.ANIME_SOURCE) == "Mob Psycho 100"
+    assert tracking._clean_site_title("86 - Eighty Six", tracking.ANIME_SOURCE) == "86 - Eighty Six"
+
+
+def test_mobile_add_entry_cleans_noisy_page_title_and_fills_metadata(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    table = _fake_romance_metadata()
+    monkeypatch.setattr(
+        mobile,
+        "_lookup_anilist_media",
+        lambda title, media_type: table.get((title, media_type)),
+    )
+    assert client.put("/api/settings", json={"romance_category": True}).status_code == 200
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+
+    clean_title = "More than a Married Couple, but Not Lovers."
+    anime_key = "cccccccc-dddd-eeee-ffff-000000000000"
+    anime_url = f"https://animepahe.pw/play/{anime_key}/ep1"
+    # Simulate an older extension build sending the raw page title.
+    res, _ = observe(
+        mobile_client,
+        token,
+        href=anime_url,
+        facts=anime_play_facts(
+            1,
+            title="Watch More than a Married Couple, but Not Lovers. - 1 Online",
+            key=anime_key,
+        ),
+    )
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    assert added["ok"] is True
+    entry = entries.get_entry(added["entry_id"])
+    assert entry["title"] == clean_title
+    assert entry["anilist_id"] == 141949
+    assert "Romance" in entry["genres"]
+    assert entry["category"] == "ROMANCE"
+    assert entry["cover_image"] == table[(clean_title, "ANIME")]["cover_image"]
+    assert entry["total_units"] == 12
+    assert entry["latest_aired_unit"] == 12
+    romance = client.get("/api/entries?media_type=ROMANCE").json()
+    assert [item["title"] for item in romance] == [clean_title]
+
+
+def test_startup_repair_cleans_dirty_title_and_enriches_linked_entry(
+    client, mobile_env, monkeypatch
+):
+    table = _fake_romance_metadata()
+    monkeypatch.setattr(
+        mobile,
+        "_lookup_anilist_media",
+        lambda title, media_type: table.get((title, media_type)),
+    )
+    assert client.put("/api/settings", json={"romance_category": True}).status_code == 200
+
+    dirty_title = "Watch More than a Married Couple, but Not Lovers. - 1 Online"
+    entry = add_entry(
+        client,
+        dirty_title,
+        "ANIME",
+        progress=1,
+        cover_image=None,
+        status="FINISHED",
+    )
+    assert entry["genres"] == []
+    # Even if the tracking link was removed (for example after uninstalling
+    # and re-enabling phone tracking), startup repair still fixes the entry.
+    assert tracking.repair_dirty_entry_titles() == 1
+    repaired = entries.get_entry(entry["id"])
+    assert repaired["title"] == "More than a Married Couple, but Not Lovers."
+    assert mobile.schedule_startup_metadata_repair() >= 1
+    mobile._wait_for_anilist_enrichment(3.0)
+    repaired = entries.get_entry(entry["id"])
+    assert repaired["title"] == "More than a Married Couple, but Not Lovers."
+    assert repaired["anilist_id"] == 141949
+    assert "Romance" in repaired["genres"]
+    assert repaired["category"] == "ROMANCE"
+    assert repaired["cover_image"] == table[(repaired["title"], "ANIME")]["cover_image"]
+    assert repaired["total_units"] == 12
+    assert repaired["progress"] == 1
+    assert repaired["status"] == "FINISHED"
+    assert [item["title"] for item in client.get("/api/entries?media_type=ROMANCE").json()] == [
+        "More than a Married Couple, but Not Lovers."
+    ]

@@ -67,12 +67,17 @@ async def lifespan(_app: FastAPI):
         with db_session() as conn:
             entries.normalize_ranks(conn)
             entries.update_cached_anime_titles(conn)
+        tracking.repair_dirty_entry_titles()
     except Exception:  # pragma: no cover
         logger.exception("Could not update saved rankings or anime titles at startup")
     try:
         mobile.sync_listener()
     except Exception:
         logger.exception("Could not start the phone tracking listener")
+    try:
+        mobile.schedule_startup_metadata_repair()
+    except Exception:  # pragma: no cover
+        logger.exception("Could not schedule startup metadata repair")
     logger.info("Anime Tracker API ready · SQLite: %s", db_path())
     try:
         yield

@@ -1434,10 +1434,89 @@ def _announce_progress_in_session(session: dict[str, Any], updated: dict[str, An
 # ---------------------------------------------------------------------------
 
 
-def _clean_site_title(value: Any) -> str:
+_SITE_TITLE_SUFFIX_PATTERNS = (
+    # "Foo Episode 12 Online", "Foo - Ep. 3", "Foo Chapter 24"
+    re.compile(
+        r"(?:\s*[|\u2022\u00b7\u2013\u2014-]\s*|\s+)"
+        r"(?:episode|ep|chapter|ch\.?)\s*#?\s*\d+(?:\.\d+)?"
+        r"(?:\s*(?:online|full|hd|sub|dub|english))?\s*$",
+        re.I,
+    ),
+    # "Foo - 1 Online", "Foo | 12 Sub"
+    re.compile(
+        r"\s*[|\u2022\u00b7\u2013\u2014-]\s*\d+(?:\.\d+)?"
+        r"\s*(?:online|full|hd|sub|dub|english)\s*$",
+        re.I,
+    ),
+    # "Foo Watch Online", "Foo - Read Online"
+    re.compile(
+        r"(?:\s*[|\u2022\u00b7\u2013\u2014-]\s*|\s+)(?:watch|read)\s+online\s*$",
+        re.I,
+    ),
+    # "Foo - AnimePahe", "Foo | Weeb Central"
+    re.compile(
+        r"\s*[|\u2022\u00b7\u2013\u2014-]\s*(?:animepahe|weeb\s*central)(?:\.[a-z]+)?\s*$",
+        re.I,
+    ),
+    # "AnimePahe - Foo", "WeebCentral | Foo"
+    re.compile(
+        r"^\s*(?:animepahe|weeb\s*central)(?:\.[a-z]+)?\s*[|\u2022\u00b7\u2013\u2014-]\s*",
+        re.I,
+    ),
+)
+
+
+def _clean_site_title(value: Any, source: str | None = None) -> str:
+    """Normalize a site/list title and drop page-title noise.
+
+    Search results, links, and page ``<title>`` values on the supported sites
+    sometimes include action words ("Watch ..."), unit numbers and page
+    suffixes ("- 1 Online", "Episode 12 - AnimePahe").  Those are not part of
+    the series title and break matching and AniList lookup.  Prefix action
+    words are only removed when the value looks like a page title, so a real
+    title such as "Read or Die" is left intact.
+    """
+
     text = re.sub(r"\s+", " ", str(value or "")).strip()
     text = re.sub(r"^(?:official|read first|read last|premium)\s+", "", text, flags=re.I)
-    return text.strip()
+    had_page_noise = False
+    for _ in range(4):
+        before = text
+        for pattern in _SITE_TITLE_SUFFIX_PATTERNS:
+            text = pattern.sub("", text).strip()
+        text = re.sub(r"[\s|\u2022\u00b7\u2013\u2014-]+$", "", text).strip()
+        if text == before:
+            break
+        had_page_noise = True
+    if had_page_noise and source == ANIME_SOURCE:
+        # AnimePahe page titles are often "Watch <series> - <episode> Online".
+        # Manga page titles are not prefixed with "Read " often enough to risk
+        # stripping real titles such as "Read or Die".
+        text = re.sub(r"^watch\s+", "", text, flags=re.I).strip()
+    return text
+
+
+def repair_dirty_entry_titles() -> int:
+    """Repair list titles saved from raw site page titles (startup safety net)."""
+
+    changed = 0
+    with db_session() as conn:
+        rows = conn.execute(
+            "SELECT id, title, media_type FROM media_entries"
+        ).fetchall()
+        for row in rows:
+            raw_title = str(row["title"] or "")
+            if not raw_title:
+                continue
+            source = ANIME_SOURCE if str(row["media_type"]).upper() == "ANIME" else MANGA_SOURCE
+            cleaned = _clean_site_title(raw_title, source)
+            if cleaned and cleaned != raw_title:
+                conn.execute(
+                    "UPDATE media_entries SET title = ? WHERE id = ?",
+                    (cleaned, int(row["id"])),
+                )
+                changed += 1
+    return changed
 
 
 def _candidate_units(candidate: dict[str, Any]) -> int | None:
@@ -1470,7 +1549,7 @@ def _annotate_candidate(source: str, raw: dict[str, Any]) -> dict[str, Any] | No
         if not parsed:
             return None
     key, canonical = parsed
-    title = _clean_site_title(raw.get("title"))
+    title = _clean_site_title(raw.get("title"), source)
     if not title:
         return None
     context = re.sub(r"\s+", " ", str(raw.get("context") or "")).strip()[:500]
@@ -2465,7 +2544,8 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
                 "url": parsed[1],
                 "key": parsed[0],
                 "title": _clean_site_title(
-                    series_fact.get("title") or (page_unit or {}).get("seriesTitle") or ""
+                    series_fact.get("title") or (page_unit or {}).get("seriesTitle") or "",
+                    source,
                 ),
             }
     elif page_unit and page_unit.get("seriesUrl"):
@@ -2474,7 +2554,7 @@ def _process_unlinked(session: dict[str, Any], href: str, facts: dict[str, Any],
             page_series = {
                 "url": parsed[1],
                 "key": parsed[0],
-                "title": _clean_site_title(page_unit.get("seriesTitle") or ""),
+                "title": _clean_site_title(page_unit.get("seriesTitle") or "", source),
             }
     if page_series:
         pending = session.get("pending_candidate")
@@ -2638,7 +2718,7 @@ def _process_linked(
                 session["site_number_offset"] = 0
                 _process_unlinked(session, href, facts, top)
                 return
-            page_series = {"url": fact_url, "key": fact_key, "title": _clean_site_title(series_fact.get("title") or "")}
+            page_series = {"url": fact_url, "key": fact_key, "title": _clean_site_title(series_fact.get("title") or "", source)}
             session["page_series"] = page_series
             _set_overlay(
                 session,
@@ -2678,7 +2758,7 @@ def _process_linked(
             ),
             target=int(session.get("target_unit") or 1),
         )
-        series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "")
+        series_title = _clean_site_title(series_fact.get("title") or link.get("series_title") or "", source)
         if not units:
             if pending:
                 session["phase"] = "confirming"

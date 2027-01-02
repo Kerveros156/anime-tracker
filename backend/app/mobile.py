@@ -833,6 +833,53 @@ def _wait_for_anilist_enrichment(timeout: float = 3.0) -> None:
         threads[0].join(min(remaining, 0.1))
 
 
+def schedule_startup_metadata_repair() -> int:
+    """Repair phone-added entries that were saved without AniList metadata.
+
+    Older extension builds could save a raw page title (for example
+    "Watch Foo - 1 Online"), which made the immediate exact-title lookup miss.
+    The title cleanup runs synchronously at startup; the AniList lookups run
+    in background threads so app startup is never blocked.
+    """
+
+    with read_session() as conn:
+        rows = conn.execute(
+            """
+            SELECT e.id, e.title, e.media_type
+            FROM media_entries AS e
+            WHERE e.anilist_id IS NULL
+              AND (e.genres IS NULL OR TRIM(e.genres) IN ('', '[]'))
+              AND (
+                  EXISTS (
+                      SELECT 1 FROM tracking_links AS l WHERE l.entry_id = e.id
+                  )
+                  OR e.cover_image IS NULL OR TRIM(e.cover_image) = ''
+                  OR (e.total_units IS NULL AND e.latest_aired_unit IS NULL)
+              )
+            ORDER BY e.id DESC
+            LIMIT 25
+            """
+        ).fetchall()
+    scheduled = 0
+    for row in rows:
+        source = (
+            tracking.ANIME_SOURCE
+            if str(row["media_type"] or "").upper() == "ANIME"
+            else tracking.MANGA_SOURCE
+        )
+        title = tracking._clean_site_title(row["title"] or "", source) or str(row["title"] or "")
+        if not title:
+            continue
+        _schedule_anilist_enrichment(
+            int(row["id"]),
+            title,
+            str(row["media_type"] or "MANGA"),
+            include_seasons=False,
+        )
+        scheduled += 1
+    return scheduled
+
+
 def _prefetch_add_entry_anilist(device_id: str, tab_id: str) -> dict[str, Any] | None:
     """Resolve new-entry metadata outside the global mobile lock."""
 
@@ -844,9 +891,9 @@ def _prefetch_add_entry_anilist(device_id: str, tab_id: str) -> dict[str, Any] |
     if not isinstance(series, dict) or not source:
         return None
     expected_type = "ANIME" if source == tracking.ANIME_SOURCE else "MANGA"
-    title = tracking._clean_site_title(series.get("title") or "")
+    title = tracking._clean_site_title(series.get("title") or "", source)
     if not title:
-        title = tracking._clean_site_title(series.get("key") or "") or "Untitled"
+        title = tracking._clean_site_title(series.get("key") or "", source) or "Untitled"
     media = _lookup_anilist_media(title, expected_type)
     return {
         "title": title,
@@ -912,7 +959,7 @@ def _observed_series(source: str, facts: dict[str, Any]) -> dict[str, Any] | Non
         else:
             key = str(series.get("key") or "")
             url = str(series.get("url") or "")
-        title = tracking._clean_site_title(series.get("title") or "")
+        title = tracking._clean_site_title(series.get("title") or "", source)
     elif page_unit and (page_unit.get("seriesUrl") or page_unit.get("seriesKey")):
         raw_url = page_unit.get("seriesUrl") or ""
         parsed = tracking._canonical_series_url(source, str(raw_url)) if raw_url else None
@@ -921,7 +968,7 @@ def _observed_series(source: str, facts: dict[str, Any]) -> dict[str, Any] | Non
         else:
             key = str(page_unit.get("seriesKey") or "")
             url = str(raw_url or "")
-        title = tracking._clean_site_title(page_unit.get("seriesTitle") or "")
+        title = tracking._clean_site_title(page_unit.get("seriesTitle") or "", source)
     if not key or not url:
         return None
     result: dict[str, Any] = {"key": key, "url": url, "title": title}
@@ -941,6 +988,7 @@ def _enrich_entry_from_series(
     facts: dict[str, Any],
     *,
     entry: dict[str, Any] | None = None,
+    source: str | None = None,
 ) -> dict[str, Any] | None:
     if entry is None:
         try:
@@ -949,8 +997,23 @@ def _enrich_entry_from_series(
             return None
     if not isinstance(series, dict):
         series = {}
+    if source not in (tracking.ANIME_SOURCE, tracking.MANGA_SOURCE):
+        detected = tracking._detect_source(str(series.get("url") or ""))
+        if detected:
+            source = detected
+        else:
+            source = (
+                tracking.ANIME_SOURCE
+                if str(entry.get("media_type") or "").upper() == "ANIME"
+                else tracking.MANGA_SOURCE
+            )
     meta = _series_metadata(facts, series)
     updates: dict[str, Any] = {}
+    raw_title = str(entry.get("title") or "")
+    if raw_title:
+        cleaned_title = tracking._clean_site_title(raw_title, source)
+        if cleaned_title and cleaned_title != raw_title:
+            updates["title"] = cleaned_title
     cover = meta["cover_image"]
     stored_cover = str(entry.get("cover_image") or "").strip()
     clean_stored = _clean_cover_url(stored_cover) if stored_cover else ""
@@ -1220,7 +1283,7 @@ def _series_kind(source: str) -> str:
 
 
 def _add_entry_action(series: dict[str, Any], source: str, *, primary: bool) -> dict[str, Any]:
-    title = tracking._clean_site_title(series.get("title") or "") or "this series"
+    title = tracking._clean_site_title(series.get("title") or "", source) or "this series"
     return {
         "id": "add_entry",
         "value": None,
@@ -1635,7 +1698,7 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
         and not session["link"].get("pending")
     ):
         enriched = _enrich_entry_from_series(
-            int(session["entry_id"]), series, facts, entry=entry
+            int(session["entry_id"]), series, facts, entry=entry, source=source
         )
         if enriched is not None and enriched is not entry:
             entry = enriched
@@ -1648,7 +1711,9 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
             # request never waits on a third-party network call.
             _schedule_anilist_enrichment(
                 int(session["entry_id"]),
-                tracking._clean_site_title(series.get("title") or entry.get("title") or ""),
+                tracking._clean_site_title(
+                    series.get("title") or entry.get("title") or "", source
+                ),
                 str(entry.get("media_type") or "MANGA"),
                 include_seasons=False,
             )
@@ -1793,9 +1858,9 @@ def _handle_action(
                 },
             )
         expected_type = "ANIME" if source == tracking.ANIME_SOURCE else "MANGA"
-        title = tracking._clean_site_title(series.get("title") or "")
+        title = tracking._clean_site_title(series.get("title") or "", source)
         if not title:
-            title = tracking._clean_site_title(series.get("key") or "") or "Untitled"
+            title = tracking._clean_site_title(series.get("key") or "", source) or "Untitled"
         entry = None
         linked = _find_linked_entry(source, str(series.get("key") or ""), str(series.get("url") or ""))
         if linked is not None:
@@ -1822,7 +1887,9 @@ def _handle_action(
                 payload["status"] = meta["status"]
             entry = entries.add_manual_entry(payload)
         else:
-            enriched = _enrich_entry_from_series(int(entry["id"]), series, obs_facts)
+            enriched = _enrich_entry_from_series(
+                int(entry["id"]), series, obs_facts, source=source
+            )
             if enriched is not None:
                 entry = enriched
         if (

@@ -29,6 +29,9 @@ let tabVideos = new Map(); // browser tab id -> Map(frameId -> {href, videos, at
 let tabUrls = new Map();
 let tabNavAt = new Map(); // browser tab id -> wall-clock time of the latest top-level navigation
 let tabContentPage = new Map(); // browser tab id -> path+search last observed by the top content script
+let updateCheckResult = null;
+let updateCheckedAt = 0;
+const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 
 function loadState() {
   if (loaded) return Promise.resolve();
@@ -453,6 +456,29 @@ async function testConnection() {
   }
 }
 
+function runtimeVersion() {
+  try {
+    return (browser.runtime.getManifest && browser.runtime.getManifest().version) || '';
+  } catch (e) {
+    return '';
+  }
+}
+
+async function checkForUpdates() {
+  updateCheckedAt = Date.now();
+  if (!browser.runtime || typeof browser.runtime.requestUpdateCheck !== 'function') {
+    updateCheckResult = { status: 'not_supported' };
+    return updateCheckResult;
+  }
+  try {
+    const result = await browser.runtime.requestUpdateCheck();
+    updateCheckResult = result && typeof result === 'object' ? result : { status: 'unknown' };
+  } catch (e) {
+    updateCheckResult = { status: 'error', error: (e && e.message) || String(e) };
+  }
+  return updateCheckResult;
+}
+
 async function publicStatus() {
   await loadState();
   return {
@@ -464,6 +490,10 @@ async function publicStatus() {
     queueLength: state.queue.length,
     lastError: state.lastError,
     sending,
+    extensionVersion: runtimeVersion(),
+    updateStatus: updateCheckResult ? updateCheckResult.status : '',
+    updateVersion: updateCheckResult && updateCheckResult.version ? updateCheckResult.version : '',
+    updateCheckedAt: updateCheckedAt || 0,
   };
 }
 
@@ -598,7 +628,7 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return undefined;
   const senderUrl = (sender && sender.url) || '';
   const ownOrigin = browser.runtime.getURL('');
-  if (message.type === 'pair' || message.type === 'testConnection' || message.type === 'unpair' || message.type === 'getStatus') {
+  if (message.type === 'pair' || message.type === 'testConnection' || message.type === 'unpair' || message.type === 'getStatus' || message.type === 'checkUpdates') {
     // Only our own options page may manage pairing/token state.
     if (!senderUrl || !senderUrl.startsWith(ownOrigin)) {
       sendResponse({ ok: false, error: 'Not allowed.' });
@@ -627,6 +657,12 @@ browser.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
   } else if (message.type === 'getStatus') {
     promise = publicStatus().then((status) => ({ ok: true, status }));
+  } else if (message.type === 'checkUpdates') {
+    promise = checkForUpdates().then((result) => ({
+      ok: true,
+      result,
+      version: runtimeVersion(),
+    }));
   } else if (message.type === 'contentError') {
     promise = Promise.resolve({ ok: true });
   }
@@ -669,7 +705,26 @@ if (browser.browserAction && browser.browserAction.onClicked) {
   });
 }
 
+// Apply extension updates as soon as Firefox has downloaded them.  The offline
+// queue and pairing live in storage.local, so a reload keeps all state.
+if (browser.runtime.onUpdateAvailable && browser.runtime.onUpdateAvailable.addListener) {
+  browser.runtime.onUpdateAvailable.addListener(() => {
+    Promise.resolve(persistState())
+      .catch(() => {})
+      .then(() => {
+        try { browser.runtime.reload(); } catch (e) {}
+      });
+  });
+}
+
+function autoCheckForUpdates() {
+  if (Date.now() - updateCheckedAt < UPDATE_CHECK_INTERVAL_MS) return;
+  checkForUpdates().catch(() => {});
+}
+
 // Resume queued events after browser restart / extension reload.
 loadState().then(() => {
   if (state.queue.length && state.serverUrl && state.token) scheduleSend(1200);
 });
+setTimeout(autoCheckForUpdates, 12000);
+setInterval(autoCheckForUpdates, UPDATE_CHECK_INTERVAL_MS);

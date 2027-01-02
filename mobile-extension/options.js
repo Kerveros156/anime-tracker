@@ -37,6 +37,7 @@ async function refreshStatus() {
     $('statusMeta').hidden = false;
     $('statusMeta').innerHTML = '';
     const rows = [
+      ['Version', status.extensionVersion || ''],
       ['Server', status.serverUrl],
       ['Device ID', status.deviceId],
       ['Queued', String(status.queueLength || 0)],
@@ -107,6 +108,38 @@ $('testBtn').addEventListener('click', async () => {
     setMessage('Could not test the connection.', 'error');
   } finally {
     btn.disabled = false;
+  }
+});
+
+$('checkUpdatesBtn').addEventListener('click', async () => {
+  const btn = $('checkUpdatesBtn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  setMessage('Checking for extension updates?', '');
+  try {
+    const response = await browser.runtime.sendMessage({ type: 'checkUpdates' });
+    if (!response || !response.ok) {
+      setMessage((response && response.error) || 'Could not check for updates.', 'error');
+    } else {
+      const info = response.result || {};
+      const current = response.version || '';
+      if (info.status === 'update_available') {
+        setMessage('Update ' + (info.version || '') + ' found. Firefox will install it and reload the extension shortly.', 'ok');
+      } else if (info.status === 'no_update') {
+        setMessage('You already have the latest version' + (current ? ' (' + current + ')' : '') + '.', '');
+      } else if (info.status === 'throttled') {
+        setMessage('Firefox checked recently. Try again later or restart the browser.', '');
+      } else if (info.status === 'not_supported') {
+        setMessage('This browser build cannot check for extension updates automatically.', 'error');
+      } else {
+        setMessage('Update check finished: ' + (info.status || 'unknown') + '.', '');
+      }
+    }
+  } catch (e) {
+    setMessage('Could not check for updates.', 'error');
+  } finally {
+    btn.disabled = false;
+    refreshStatus();
   }
 });
 

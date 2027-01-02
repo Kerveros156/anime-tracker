@@ -1,0 +1,18 @@
+{
+  "addons": {
+    "phone-tracking@animetracker.local": {
+      "updates": [
+        {
+          "version": "1.3.1",
+          "update_link": "https://raw.githubusercontent.com/Kerveros156/anime-tracker/ui-redesign/mobile-extension/dist/AnimeTrackerPhoneTracking.xpi",
+          "update_hash": "sha256:76484647a54a5ad447095fe6fca7341590710ef35f024dad1d3e30b5da0949aa",
+          "applications": {
+            "gecko": {
+              "strict_min_version": "115.0"
+            }
+          }
+        }
+      ]
+    }
+  }
+}

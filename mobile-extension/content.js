@@ -31,7 +31,43 @@
   })();
 
   const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
-  const cleanTitle = (s) => norm(s).replace(/^(?:official|read first|read last|premium)\s+/i, '').trim();
+  function cleanTitle(s, kind, fromPageTitle) {
+    let text = norm(s).replace(/^(?:official|read first|read last|premium)\s+/i, '').trim();
+    let hadNoise = false;
+    for (let pass = 0; pass < 4; pass++) {
+      const before = text;
+      text = text
+        .replace(/(?:\s*[|\u2022\u00b7\u2013\u2014-]\s*|\s+)(?:episode|ep|chapter|ch\.?)\s*#?\s*\d+(?:\.\d+)?(?:\s*(?:online|full|hd|sub|dub|english))?\s*$/i, '')
+        .replace(/\s*[|\u2022\u00b7\u2013\u2014-]\s*\d+(?:\.\d+)?\s*(?:online|full|hd|sub|dub|english)\s*$/i, '')
+        .replace(/(?:\s*[|\u2022\u00b7\u2013\u2014-]\s*|\s+)(?:watch|read)\s+online\s*$/i, '')
+        .replace(/\s*[|\u2022\u00b7\u2013\u2014-]\s*(?:animepahe|weeb\s*central)(?:\.[a-z]+)?\s*$/i, '')
+        .replace(/^\s*(?:animepahe|weeb\s*central)(?:\.[a-z]+)?\s*[|\u2022\u00b7\u2013\u2014-]\s*/i, '')
+        .replace(/[\s|\u2022\u00b7\u2013\u2014-]+$/g, '')
+        .trim();
+      if (text === before) break;
+      hadNoise = true;
+    }
+    // Action words belong to the site's page title, not the series title.
+    // Only remove them when the text carried page-title noise (or came from a
+    // page <title>), so a real title like "Read or Die" stays intact.
+    if (kind === 'anime' && (hadNoise || fromPageTitle)) {
+      text = text.replace(/^watch\s+/i, '').trim();
+    }
+    return text;
+  }
+
+  function seriesTitleFromPageTitle(raw, kind) {
+    const parts = String(raw || '').split(/\s*[|\u2022\u00b7]\s*|\s+[\u2013\u2014-]\s+/).map(norm).filter(Boolean);
+    for (const part of parts) {
+      if (/(?:animepahe|weeb\s*central)/i.test(part)) continue;
+      if (/(?:^|\b)(?:episode|ep|chapter|ch\.?)\s*#?\s*\d+/i.test(part)) continue;
+      if (/^\d+(?:\.\d+)?\s*(?:online|full|hd|sub|dub|english)?$/i.test(part)) continue;
+      if (/(?:watch|read)\s+online/i.test(part) && part.split(/\s+/).length <= 5) continue;
+      const cleaned = cleanTitle(part, kind, true);
+      if (cleaned) return cleaned;
+    }
+    return '';
+  }
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   function absoluteUrl(raw, base) {
@@ -750,12 +786,15 @@
           if (!sm || sm[1].toLowerCase() === 'random') continue;
           seriesKey = sm[1];
           seriesUrl = origin + '/series/' + seriesKey;
-          seriesTitle = cleanTitle(a.textContent || '');
+          seriesTitle = cleanTitle(a.textContent || '', 'manga');
           break;
         }
         if (!seriesTitle) {
+          seriesTitle = seriesTitleFromPageTitle(document.title, 'manga');
+        }
+        if (!seriesTitle) {
           seriesTitle = titleParts.filter((p) => !/weeb\s*central/i.test(p) && !/(?:chapter|episode|ch\.)/i.test(p))[0] || '';
-          seriesTitle = cleanTitle(seriesTitle);
+          seriesTitle = cleanTitle(seriesTitle, 'manga', true);
         }
         chapterInfo = { pageKey, number, label, seriesKey, seriesUrl, seriesTitle };
         if (number !== null && seriesKey) cachedWeebChapter = chapterInfo;
@@ -798,7 +837,8 @@
     if (m) {
       const key = 'series:' + m[1];
       const h1 = document.querySelector('h1');
-      const title = cleanTitle((h1 && h1.textContent) || String(document.title || '').split('|')[0] || '');
+      let title = h1 ? cleanTitle(h1.textContent || '', 'manga') : '';
+      if (!title) title = seriesTitleFromPageTitle(document.title, 'manga');
       const seriesUrl = origin + '/series/' + m[1];
       const series = { key: m[1], url: seriesUrl, title };
       latestWeebSeries = series;
@@ -996,11 +1036,10 @@
       pageKey = key;
       let playInfo = cachedAnimePlay && cachedAnimePlay.key === key ? cachedAnimePlay : null;
       if (!playInfo) {
-        const titleParts = String(document.title || '').split(/\s*[|\u2013\u2014]\s*/).map(norm).filter(Boolean);
-        let seriesTitle = titleParts.find((p) => !/episode|animepahe/i.test(p)) || '';
+        let seriesTitle = seriesTitleFromPageTitle(document.title, 'anime');
         if (!seriesTitle) {
           const h1 = document.querySelector('h1, .anime-title, .title');
-          if (h1) seriesTitle = cleanTitle(h1.textContent);
+          if (h1) seriesTitle = cleanTitle(h1.textContent, 'anime');
         }
         let number = null;
         let label = '';
@@ -1075,7 +1114,8 @@
       const first = key !== pageKey;
       pageKey = key;
       const h1 = document.querySelector('h1');
-      const seriesTitle = cleanTitle((h1 && h1.textContent) || String(document.title || '').split(/\s*[|\u2013\u2014]\s*/)[0] || '');
+      let seriesTitle = h1 ? cleanTitle(h1.textContent || '', 'anime') : '';
+      if (!seriesTitle) seriesTitle = seriesTitleFromPageTitle(document.title, 'anime');
       const seriesUrl = origin + '/anime/' + sm[1];
       const series = { key: sm[1], url: seriesUrl, title: seriesTitle };
       latestAnimeSeries = series;
