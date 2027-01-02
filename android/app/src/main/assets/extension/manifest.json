@@ -1,0 +1,48 @@
+{
+  "manifest_version": 2,
+  "name": "Anime Tracker Mobile Bridge",
+  "short_name": "Anime Tracker",
+  "version": "0.1.0",
+  "description": "Built-in page tracking bridge for the Anime Tracker Android app.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tracker-android@animetracker.local",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "background-android.js"
+    ],
+    "persistent": true
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "video-frame.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -529,6 +529,69 @@ def test_explicit_next_unit_action_returns_navigation(
     assert nxt["navigate"] == weeb_chapter_url("CH2")
 
 
+def test_mobile_library_lists_entries_and_launches_target_unit(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    unlinked = add_entry(client, "Unlinked Manga", "MANGA", total_units=12, cover_image="https://example.com/cover.jpg")
+    entry = add_entry(client, "One Piece", "MANGA", progress=1, total_units=100)
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+
+    assert mobile_client.get("/api/mobile/v1/library").status_code == 401
+    listed = mobile_client.get("/api/mobile/v1/library", headers=auth_headers(token))
+    assert listed.status_code == 200, listed.text
+    payload = listed.json()
+    assert payload["ok"] is True and payload["count"] == 2
+    by_id = {item["id"]: item for item in payload["entries"]}
+    assert by_id[entry["id"]]["next_label"] == "Chapter 2"
+    assert by_id[entry["id"]]["progress_label"] == "1/100"
+    assert by_id[entry["id"]]["linked"] is False
+    assert by_id[entry["id"]]["next_url"].startswith("https://weebcentral.com/search?text=")
+    assert by_id[unlinked["id"]]["next_label"] == "Chapter 1"
+    assert by_id[unlinked["id"]]["cover_url"] == "https://example.com/cover.jpg"
+
+    tracking.upsert_link(entry["id"], tracking.MANGA_SOURCE, WEEB_SERIES_URL, "One Piece")
+    listed = mobile_client.get("/api/mobile/v1/library", headers=auth_headers(token)).json()
+    item = next(row for row in listed["entries"] if row["id"] == entry["id"])
+    assert item["linked"] is True
+    assert item["next_url"] == WEEB_SERIES_URL + "#at-launch=1"
+
+    units = [
+        {"url": weeb_chapter_url("CH1"), "number": 1, "label": "Chapter 1"},
+        {"url": weeb_chapter_url("CH2"), "number": 2, "label": "Chapter 2"},
+    ]
+    launched_res, _ = observe(
+        mobile_client,
+        token,
+        href=item["next_url"],
+        facts={
+            "series": {"key": WEEB_SERIES_KEY, "url": WEEB_SERIES_URL, "title": "One Piece"},
+            "unitsBusy": False,
+            "units": units,
+        },
+    )
+    launched = launched_res.json()
+    assert launched["ok"] is True
+    assert launched["tracked"] is True
+    assert launched["entry_id"] == entry["id"]
+    assert launched["navigate"] == weeb_chapter_url("CH2")
+    assert launched["entry"]["progress"] == 1
+
+    # The redirect lands on the unit page; it must not keep redirecting to
+    # the same/next unit on subsequent observations.
+    unit_res, _ = observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("CH2"),
+        facts=weeb_chapter_facts(2),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    unit = unit_res.json()
+    assert unit["ok"] is True
+    assert unit["tracked"] is True
+    assert unit["navigate"] is None
+
+
 def test_unmatched_series_can_be_added_as_new_entry_and_tracked(
     client, mobile_client, mobile_env, monkeypatch
 ):

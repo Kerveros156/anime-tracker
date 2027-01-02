@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#FFFDF8</color>
+    <color name="paper_soft">#F6F1E7</color>
+    <color name="ink">#172018</color>
+    <color name="ink_muted">#5E6A60</color>
+    <color name="violet">#6D28D9</color>
+    <color name="emerald">#047857</color>
+    <color name="amber">#B45309</color>
+    <color name="line">#D9D2C5</color>
+</resources>

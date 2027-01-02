@@ -48,3 +48,12 @@ packaging/build/
 *.spec.bak
 installer/*.exe
 SHA256SUMS.txt
+
+# Android build outputs / local SDK config
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/build/
+android/app/build/
+*.apk
+*.aab

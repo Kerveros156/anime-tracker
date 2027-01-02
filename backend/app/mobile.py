@@ -1490,6 +1490,7 @@ def _process_session_observation(
     *,
     client_epoch: int,
     current_epoch: int,
+    preserve_suggested: bool = False,
 ) -> None:
     """Run the shared snapshot engine for one mobile observation."""
 
@@ -1530,9 +1531,10 @@ def _process_session_observation(
     finally:
         session["suppress_progress"] = False
         session.pop("pending_navigate", None)
-        # Mobile never redirects automatically; navigation is returned only
-        # after an explicit action.
-        session.pop("suggested_navigate", None)
+        # Mobile never redirects automatically except for an explicit home
+        # launch marker; otherwise navigation follows an explicit action.
+        if not preserve_suggested:
+            session.pop("suggested_navigate", None)
 
 
 def _entry_summary(entry: dict[str, Any], session: dict[str, Any] | None, epoch: int) -> dict[str, Any]:
@@ -1550,6 +1552,91 @@ def _entry_summary(entry: dict[str, Any], session: dict[str, Any] | None, epoch:
         "current_label": current.get("label") if isinstance(current, dict) else None,
         "current_global": current.get("global_number") if isinstance(current, dict) else None,
         "completed": bool(current.get("completed")) if isinstance(current, dict) else False,
+    }
+
+
+def _launch_url(url: str) -> str:
+    """Mark a home-screen launch so the first series observation opens the target unit."""
+
+    if not url:
+        return url
+    separator = "&" if "#" in url else "#"
+    return f"{url}{separator}at-launch=1"
+
+
+def _requested_launch(href: str) -> bool:
+    try:
+        fragment = urlsplit(str(href or "")).fragment
+    except ValueError:
+        return False
+    return "at-launch=1" in fragment.split("&")
+
+
+def _library_item(entry: dict[str, Any]) -> dict[str, Any]:
+    """Serialize one list entry for the native Android tracker home screen."""
+
+    session = tracking.build_entry_session(entry, queue_initial=False)
+    epoch = tracking.progress_epoch(int(entry["id"]))
+    summary = _entry_summary(entry, session, epoch)
+    progress = int(entry.get("progress") or 0)
+    total = entry.get("total_units")
+    total_int = int(total) if isinstance(total, int) and total > 0 else None
+    caught_up = bool(total_int is not None and progress >= total_int)
+    target = int(session.get("target_unit") or 1)
+    link = session.get("link")
+    linked = isinstance(link, dict) and not bool(link.get("pending"))
+    if linked:
+        next_url = _launch_url(tracking._series_navigate_url(session, link))
+    else:
+        next_url = tracking._search_url(session)
+    next_label = tracking._unit_label(session, target, None)
+    if session["source"] == tracking.ANIME_SOURCE:
+        next_label = f"Episode {target}"
+    else:
+        next_label = f"Chapter {target}"
+    season = session.get("season") if isinstance(session.get("season"), dict) else None
+    item = dict(summary)
+    item.update(
+        {
+            "title": tracking._clean_site_title(
+                str(entry.get("title") or ""),
+                session["source"],
+            )
+            or entry.get("title"),
+            "cover_url": _clean_cover_url(entry.get("cover_image")),
+            "source": session["source"],
+            "source_label": "AnimePahe" if session["source"] == tracking.ANIME_SOURCE else "WeebCentral",
+            "season_title": season.get("title") if season else None,
+            "target_unit": target,
+            "next_label": next_label,
+            "next_url": next_url,
+            "linked": linked,
+            "caught_up": caught_up,
+            "progress_label": f"{progress}/{total_int}" if total_int else str(progress),
+            "status": entry.get("status") or "",
+            "latest_aired_unit": entry.get("latest_aired_unit"),
+            "next_release": entry.get("next_release"),
+            "updated_at": entry.get("updated_at"),
+        }
+    )
+    return item
+
+
+def build_library_payload() -> dict[str, Any]:
+    """Current list with ready-to-open next-unit targets for the phone app."""
+
+    items: list[dict[str, Any]] = []
+    for entry in entries.list_entries():
+        try:
+            items.append(_library_item(entry))
+        except Exception:
+            logger.exception("Could not build mobile library item for entry %s", entry.get("id"))
+    return {
+        "ok": True,
+        "api_version": API_VERSION,
+        "server_time": utc_now_iso(),
+        "count": len(items),
+        "entries": items,
     }
 
 
@@ -1720,18 +1807,42 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
 
     client_epoch = _epochs_for_request(req.epochs, int(entry["id"]))
     stale = bool(client_epoch < epoch)
+    launch_requested = _requested_launch(href) or bool(session.get("launch_requested"))
+    if launch_requested:
+        session["launch_requested"] = True
     _process_session_observation(
-        session, obs, client_epoch=client_epoch, current_epoch=epoch
+        session,
+        obs,
+        client_epoch=client_epoch,
+        current_epoch=epoch,
+        preserve_suggested=launch_requested,
     )
     entry, epoch, _ = _sync_session_from_entry(session)
     if entry is None:
         return _response(event_id=req.event_id, overlay=None, ok=False, message="Entry was removed.")
+    navigate = None
+    link = session.get("link")
+    if (
+        launch_requested
+        and isinstance(link, dict)
+        and not link.get("pending")
+        and not bool(session.get("caught_up"))
+    ):
+        suggested = session.get("suggested_navigate")
+        if isinstance(suggested, str) and suggested:
+            navigate = suggested
+    if navigate is not None or session.get("caught_up"):
+        # One home-screen launch yields at most one navigation directive;
+        # keeping the flag would redirect every later page load on the unit.
+        session.pop("launch_requested", None)
+        session.pop("suggested_navigate", None)
     return _response(
         event_id=req.event_id,
         session=session,
         entry=entry,
         epoch=epoch,
         stale=stale,
+        navigate=navigate,
     )
 
 
@@ -2089,10 +2200,25 @@ def _handle_action(
         entry, epoch, _ = _sync_session_from_entry(session)
         if entry is None:
             return _response(event_id=req.event_id, ok=False, message="Entry was removed.")
-        return _response(event_id=req.event_id, session=session, entry=entry, epoch=epoch)
+        navigate = None
+        if session.get("launch_requested"):
+            suggested = session.get("suggested_navigate")
+            if isinstance(suggested, str) and suggested:
+                navigate = suggested
+        if navigate is not None:
+            session.pop("launch_requested", None)
+            session.pop("suggested_navigate", None)
+        return _response(
+            event_id=req.event_id,
+            session=session,
+            entry=entry,
+            epoch=epoch,
+            navigate=navigate,
+        )
 
     navigate: str | None = None
     session.pop("suggested_navigate", None)
+    session.pop("launch_requested", None)
     tracking._handle_action(session, action, value)
     if action in {"next_unit", "next_season"}:
         session.pop("pending_navigate", None)
@@ -2254,6 +2380,14 @@ def create_mobile_app() -> FastAPI:
                 "created_at": device.get("created_at"),
             },
         }
+
+    @mobile_app.get("/api/mobile/v1/library")
+    async def mobile_library(request: Request):
+        device = _require_bearer(request)
+        if not _rate_limit(f"library:{device['id']}", REQUEST_RATE_LIMIT):
+            return JSONResponse(status_code=429, content={"detail": {"code": "rate_limited", "message": "Too many requests."}})
+        payload = await asyncio.to_thread(build_library_payload)
+        return payload
 
     @mobile_app.post("/api/mobile/v1/pair")
     async def mobile_pair(request: Request):
