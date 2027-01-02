@@ -403,9 +403,80 @@
   let currentReader = null;
   let readerEndKey = '';
   let readerEndSince = 0;
+  let readerDwellTimer = null;
   const OBSERVE_MIN_GAP_MS = 900;
   const OBSERVE_IDLE_HEARTBEAT_MS = 3000;
   const READER_END_DWELL_MS = 1600;
+
+  function isReaderComplete(reader) {
+    return Boolean(
+      reader &&
+      reader.available &&
+      reader.ready &&
+      reader.atEnd &&
+      (reader.scrolled || reader.dwelled)
+    );
+  }
+
+  function clearReaderDwellTimer() {
+    if (readerDwellTimer) {
+      clearTimeout(readerDwellTimer);
+      readerDwellTimer = null;
+    }
+  }
+
+  // Recompute the reader state synchronously before any observation is sent.
+  // Previously only the 1.5s tick refreshed it, so scrolling to the end and
+  // immediately navigating/switching apps could lose a completed chapter.
+  function refreshReaderState(now) {
+    const ts = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+    const adapter = adapterFor();
+    if (adapter !== 'weebcentral') {
+      currentReader = null;
+      readerEndKey = '';
+      readerEndSince = 0;
+      clearReaderDwellTimer();
+      return currentReader;
+    }
+    currentReader = collectReader();
+    if (currentReader && currentReader.ready && currentReader.atEnd) {
+      const endKey = location.pathname + location.search;
+      if (document.visibilityState === 'hidden') {
+        const elapsedEnough = Boolean(
+          readerEndKey === endKey &&
+          readerEndSince &&
+          ts - readerEndSince >= READER_END_DWELL_MS
+        );
+        currentReader.dwelled = elapsedEnough;
+        clearReaderDwellTimer();
+        if (!elapsedEnough) {
+          // Do not accrue dwell time while the tab/app is in the background.
+          readerEndKey = '';
+          readerEndSince = 0;
+        }
+      } else {
+        if (readerEndKey !== endKey || !readerEndSince) {
+          readerEndKey = endKey;
+          readerEndSince = ts;
+        }
+        currentReader.dwelled = ts - readerEndSince >= READER_END_DWELL_MS;
+        if (!currentReader.dwelled && !readerDwellTimer) {
+          const remaining = Math.max(50, READER_END_DWELL_MS - (ts - readerEndSince));
+          readerDwellTimer = setTimeout(() => {
+            readerDwellTimer = null;
+            if (document.visibilityState === 'hidden') return;
+            sendObserve(false);
+          }, remaining);
+        }
+      }
+    } else {
+      readerEndKey = '';
+      readerEndSince = 0;
+      clearReaderDwellTimer();
+      if (currentReader) currentReader.dwelled = false;
+    }
+    return currentReader;
+  }
 
   function readerStateKey() {
     if (!currentReader || typeof currentReader !== 'object') return '';
@@ -447,10 +518,15 @@
   function sendObserve(force) {
     if (!adapterFor()) return;
     const now = Date.now();
+    refreshReaderState(now);
     const stateKey = observeStateKey();
     const gap = now - lastObserveAt;
+    const completion = isReaderComplete(currentReader);
     if (!force) {
-      if (gap < OBSERVE_MIN_GAP_MS) {
+      // A completion state change jump-starts the request even inside the
+      // minimum gap, so reaching the end of a chapter cannot be throttled
+      // away by a fast navigation.
+      if (gap < OBSERVE_MIN_GAP_MS && !(completion && stateKey !== lastObserveState)) {
         if (!observeTimer) {
           observeTimer = setTimeout(() => {
             observeTimer = null;
@@ -472,12 +548,18 @@
     const payloadFacts = Object.assign({}, facts || {});
     if (currentReader !== null && currentReader !== undefined) payloadFacts.reader = currentReader;
     else delete payloadFacts.reader;
+    // Reaching the end of a chapter while the tab is visible is a real read;
+    // if the user switches away right as they reach the end, still report it
+    // as a visible page observation so it is counted from the offline queue.
+    const visibility = document.visibilityState === 'hidden' && completion && adapterFor() === 'weebcentral'
+      ? 'visible'
+      : (document.visibilityState || 'visible');
     const payload = {
       tab_id: tabId,
       seq: ++observeSeq,
       href: location.href,
       title: document.title,
-      visibility: document.visibilityState || 'visible',
+      visibility,
       facts: payloadFacts,
     };
     runtimeSend({ type: 'observe', tabClientId: tabId, payload });
@@ -1356,20 +1438,7 @@
         factsVersion += 1;
       }
       if (adapter) {
-        currentReader = adapter === 'weebcentral' ? collectReader() : null;
-        if (currentReader && currentReader.ready && currentReader.atEnd) {
-          const endKey = location.pathname + location.search;
-          if (readerEndKey !== endKey || !readerEndSince) {
-            readerEndKey = endKey;
-            readerEndSince = now;
-          }
-          // Short/paged chapters cannot scroll; only count them after the
-          // reader stayed at the end long enough to be a real read.
-          currentReader.dwelled = now - readerEndSince >= READER_END_DWELL_MS;
-        } else {
-          readerEndKey = '';
-          readerEndSince = 0;
-        }
+        refreshReaderState(now);
         sendObserve(false);
       }
     } catch (e) {}
@@ -1397,16 +1466,32 @@
     window.addEventListener('resize', () => scheduleObserve(300, false));
     window.addEventListener('click', () => scheduleObserve(500, false), true);
     window.addEventListener('keydown', () => scheduleObserve(500, false), true);
+    const flushPendingObserve = () => {
+      try {
+        if (observeTimer) {
+          clearTimeout(observeTimer);
+          observeTimer = null;
+        }
+        if (document.visibilityState === 'hidden' && tickTimer) {
+          clearTimeout(tickTimer);
+          tickTimer = null;
+        }
+        sendObserve(true);
+      } catch (e) {}
+    };
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') {
-        if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
-        sendObserve(false);
+        // Capture the state synchronously before the browser freezes this
+        // page; otherwise an end-of-chapter reached between ticks is lost.
+        flushPendingObserve();
         return;
       }
       tick();
       startTicking(1500);
       scheduleObserve(100, false);
     });
+    window.addEventListener('pagehide', flushPendingObserve);
+    window.addEventListener('beforeunload', flushPendingObserve);
     startTicking(250);
     setTimeout(tick, 700);
   } catch (e) {}

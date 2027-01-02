@@ -2898,7 +2898,15 @@ def _process_unit_page(
             at_end = bool(reader.get("ready") and reader.get("atEnd"))
             scrolled = bool(reader.get("scrolled"))
             dwelled = bool(reader.get("dwelled"))
-            can_mark = at_end and (scrolled or dwelled or dwell_done)
+            if "dwelled" in reader:
+                # Current extension reports at-end dwell explicitly.  Do not
+                # fall back to a loose time-since-open dwell here: a short
+                # chapter must stay at the end before it counts as read.
+                can_mark = at_end and (scrolled or dwelled)
+            else:
+                # Compatibility with older extension builds that only
+                # reported scroll position.
+                can_mark = at_end and (scrolled or dwell_done)
             reason = "finished chapter"
         else:
             # Unknown reader layout: fall back to the old loose-mode dwell.

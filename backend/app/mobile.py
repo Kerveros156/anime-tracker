@@ -34,8 +34,8 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError as PydanticValidationError
 
-from . import config, entries, tracking
-from .db import db_session, read_session, utc_now_iso
+from . import anilist, config, entries, tracking
+from .db import db_path, db_session, read_session, utc_now_iso
 from .errors import AppError, NotFoundError, ValidationError
 from .settings import get_setting, set_setting
 
@@ -615,6 +615,244 @@ def _clean_series_status(value: Any) -> str:
     if canonical in entries.STATUSES:
         return canonical
     return _SERIES_STATUS_ALIASES.get(text, "")
+
+
+ANILIST_METADATA_TIMEOUT_SECONDS = 4.5
+ANILIST_METADATA_RETRY_SECONDS = 300.0
+_ANILIST_LOOKUP_FAILED: dict[tuple[str, int, str, str], float] = {}
+# A single AniList lookup runs at a time (the shared HTTP client is bound to
+# its event loop).  Metadata repair for already-linked entries happens on a
+# background thread so no mobile request waits on a third-party network call.
+_ANILIST_LOOKUP_LOCK = threading.Lock()
+_ANILIST_STATE_LOCK = threading.RLock()
+_ANILIST_INFLIGHT: set[tuple[str, int, str, str]] = set()
+_ANILIST_ENRICH_THREADS: set[threading.Thread] = set()
+
+
+def _needs_anilist_metadata(entry: dict[str, Any]) -> bool:
+    if entry.get("anilist_id"):
+        return False
+    return not bool(entry.get("genres") or [])
+
+
+def _anilist_candidate_score(
+    candidate: dict[str, Any], query_norm: str, query_tokens: list[str]
+) -> int:
+    titles = [candidate.get("title")]
+    anilist_id = _positive_int(candidate.get("anilist_id"))
+    if anilist_id:
+        cached, _fresh = anilist._cache_get(anilist._media_cache_key(anilist_id))
+        raw = cached.get("Media") if isinstance(cached, dict) else None
+        if isinstance(raw, dict):
+            block = raw.get("title") if isinstance(raw.get("title"), dict) else {}
+            titles.extend(str(value) for value in block.values() if value)
+            synonyms = raw.get("synonyms") or []
+            if isinstance(synonyms, list):
+                titles.extend(str(value) for value in synonyms if value)
+    best = 0
+    for title in titles:
+        normalized = anilist._normalize_search_text(title)
+        if not normalized:
+            continue
+        best = max(best, anilist._title_match_score(normalized, query_norm, query_tokens))
+    return best
+
+
+def _lookup_anilist_media(title: str, media_type: str) -> dict[str, Any] | None:
+    """Best-effort synchronous AniList lookup for a mobile-added title."""
+
+    query_text = " ".join(str(title or "").split())
+    query_norm = anilist._normalize_search_text(query_text)
+    if not query_norm or media_type not in ("ANIME", "MANGA"):
+        return None
+    query_tokens = query_norm.split()
+
+    async def resolve() -> dict[str, Any] | None:
+        loop_id = id(asyncio.get_running_loop())
+        try:
+            page = await asyncio.wait_for(
+                anilist.search_anilist(query_text, media_type, per_page=5),
+                timeout=3.5,
+            )
+            candidates = page.get("results") if isinstance(page, dict) else []
+            best: dict[str, Any] | None = None
+            best_score = 0
+            for candidate in candidates or []:
+                if not isinstance(candidate, dict):
+                    continue
+                if candidate.get("media_type") != media_type:
+                    continue
+                score = _anilist_candidate_score(candidate, query_norm, query_tokens)
+                if score > best_score:
+                    best, best_score = candidate, score
+            # Only attach metadata for an exact (normalized) title/synonym
+            # match; a prefix match could put the entry in the wrong list.
+            if best is None or best_score < 100:
+                return None
+            if (
+                media_type == "ANIME"
+                and str(best.get("format") or "") in anilist.GROUPABLE_FORMATS
+            ):
+                try:
+                    full = await asyncio.wait_for(
+                        anilist.fetch_media_for_entry(int(best["anilist_id"])),
+                        timeout=2.5,
+                    )
+                    if isinstance(full, dict) and full.get("media_type") == media_type:
+                        return full
+                except Exception:
+                    pass
+            return best
+        finally:
+            if anilist._client_loop_id == loop_id and anilist._client is not None:
+                try:
+                    await anilist.close_client()
+                except Exception:
+                    pass
+
+    deadline = time.monotonic() + ANILIST_METADATA_TIMEOUT_SECONDS
+    if not _ANILIST_LOOKUP_LOCK.acquire(timeout=1.0):
+        return None
+    try:
+        remaining = max(0.2, deadline - time.monotonic())
+        return asyncio.run(asyncio.wait_for(resolve(), timeout=remaining))
+    except Exception:
+        logger.debug("AniList metadata lookup failed for %r", title, exc_info=True)
+        return None
+    finally:
+        _ANILIST_LOOKUP_LOCK.release()
+
+
+def _enrich_entry_from_anilist(
+    entry_id: int,
+    title: str,
+    media_type: str,
+    *,
+    entry: dict[str, Any] | None = None,
+    include_seasons: bool = True,
+) -> dict[str, Any] | None:
+    if entry is None:
+        try:
+            entry = entries.get_entry(int(entry_id))
+        except NotFoundError:
+            return None
+    if not _needs_anilist_metadata(entry):
+        return entry
+    normalized_title = " ".join(str(title or entry.get("title") or "").split())
+    lookup_key = (
+        str(db_path()),
+        int(entry_id),
+        normalized_title.casefold(),
+        str(media_type or ""),
+    )
+    now = time.monotonic()
+    with _ANILIST_STATE_LOCK:
+        failed_at = _ANILIST_LOOKUP_FAILED.get(lookup_key)
+    if failed_at is not None and now - failed_at < ANILIST_METADATA_RETRY_SECONDS:
+        return entry
+    media = _lookup_anilist_media(normalized_title, str(media_type or ""))
+    if not isinstance(media, dict):
+        with _ANILIST_STATE_LOCK:
+            _ANILIST_LOOKUP_FAILED[lookup_key] = now
+            if len(_ANILIST_LOOKUP_FAILED) > 256:
+                cutoff = now - ANILIST_METADATA_RETRY_SECONDS
+                for key, stamp in list(_ANILIST_LOOKUP_FAILED.items()):
+                    if stamp <= cutoff:
+                        _ANILIST_LOOKUP_FAILED.pop(key, None)
+        return entry
+    with _ANILIST_STATE_LOCK:
+        _ANILIST_LOOKUP_FAILED.pop(lookup_key, None)
+    try:
+        updated = entries.apply_anilist_metadata(
+            int(entry_id), media, include_seasons=include_seasons
+        )
+    except Exception:
+        logger.exception("Could not apply AniList metadata to entry %s", entry_id)
+        with _ANILIST_STATE_LOCK:
+            _ANILIST_LOOKUP_FAILED[lookup_key] = now
+        return entry
+    return updated if isinstance(updated, dict) else entry
+
+
+def _schedule_anilist_enrichment(
+    entry_id: int,
+    title: str,
+    media_type: str,
+    *,
+    include_seasons: bool = False,
+) -> None:
+    """Repair a genre-less linked entry off the request path."""
+
+    normalized_title = " ".join(str(title or "").split())
+    key = (
+        str(db_path()),
+        int(entry_id),
+        normalized_title.casefold(),
+        str(media_type or ""),
+    )
+    with _ANILIST_STATE_LOCK:
+        if key in _ANILIST_INFLIGHT:
+            return
+        _ANILIST_INFLIGHT.add(key)
+
+    def worker() -> None:
+        try:
+            _enrich_entry_from_anilist(
+                int(entry_id),
+                normalized_title,
+                str(media_type or ""),
+                include_seasons=include_seasons,
+            )
+        except Exception:
+            logger.debug("Background AniList enrichment failed", exc_info=True)
+        finally:
+            with _ANILIST_STATE_LOCK:
+                _ANILIST_INFLIGHT.discard(key)
+                _ANILIST_ENRICH_THREADS.discard(threading.current_thread())
+
+    thread = threading.Thread(
+        target=worker, name=f"anilist-mobile-{entry_id}", daemon=True
+    )
+    with _ANILIST_STATE_LOCK:
+        _ANILIST_ENRICH_THREADS.add(thread)
+    thread.start()
+
+
+def _wait_for_anilist_enrichment(timeout: float = 3.0) -> None:
+    """Test/teardown helper: wait for outstanding background metadata repairs."""
+
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    while True:
+        with _ANILIST_STATE_LOCK:
+            threads = [t for t in _ANILIST_ENRICH_THREADS if t.is_alive()]
+        if not threads:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        threads[0].join(min(remaining, 0.1))
+
+
+def _prefetch_add_entry_anilist(device_id: str, tab_id: str) -> dict[str, Any] | None:
+    """Resolve new-entry metadata outside the global mobile lock."""
+
+    owner = (device_id, tab_id)
+    with _LOCK:
+        context = _TAB_CONTEXT.get(owner) or {}
+        series = context.get("series")
+        source = context.get("source")
+    if not isinstance(series, dict) or not source:
+        return None
+    expected_type = "ANIME" if source == tracking.ANIME_SOURCE else "MANGA"
+    title = tracking._clean_site_title(series.get("title") or "")
+    if not title:
+        title = tracking._clean_site_title(series.get("key") or "") or "Untitled"
+    media = _lookup_anilist_media(title, expected_type)
+    return {
+        "title": title,
+        "media_type": expected_type,
+        "media": media if isinstance(media, dict) else None,
+    }
 
 
 def _latest_unit_from_facts(facts: dict[str, Any]) -> int | None:
@@ -1404,6 +1642,16 @@ def _handle_observe(device: dict[str, Any], req: ObserveRequest) -> dict[str, An
             session["progress"] = int(entry.get("progress") or 0)
             session["total_units"] = entry.get("total_units")
             session["entry_status"] = entry.get("status")
+        if _needs_anilist_metadata(entry):
+            # Older phone-added entries had no AniList id/genres; repair them
+            # in the background on the next linked page observation so the
+            # request never waits on a third-party network call.
+            _schedule_anilist_enrichment(
+                int(session["entry_id"]),
+                tracking._clean_site_title(series.get("title") or entry.get("title") or ""),
+                str(entry.get("media_type") or "MANGA"),
+                include_seasons=False,
+            )
 
     client_epoch = _epochs_for_request(req.epochs, int(entry["id"]))
     stale = bool(client_epoch < epoch)
@@ -1432,7 +1680,12 @@ def _candidate_entry_id(value: Any) -> int:
     return entry_id
 
 
-def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]:
+def _handle_action(
+    device: dict[str, Any],
+    req: ActionRequest,
+    *,
+    prefetched_anilist: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     device_id = str(device["id"])
     key = (device_id, req.tab_id)
     context = _TAB_CONTEXT.get(key) or {}
@@ -1572,6 +1825,23 @@ def _handle_action(device: dict[str, Any], req: ActionRequest) -> dict[str, Any]
             enriched = _enrich_entry_from_series(int(entry["id"]), series, obs_facts)
             if enriched is not None:
                 entry = enriched
+        if (
+            isinstance(prefetched_anilist, dict)
+            and prefetched_anilist.get("title") == title
+            and prefetched_anilist.get("media_type") == expected_type
+            and isinstance(prefetched_anilist.get("media"), dict)
+            and _needs_anilist_metadata(entry)
+        ):
+            try:
+                meta_entry = entries.apply_anilist_metadata(
+                    int(entry["id"]),
+                    prefetched_anilist["media"],
+                    include_seasons=True,
+                )
+                if isinstance(meta_entry, dict):
+                    entry = meta_entry
+            except Exception:
+                logger.exception("Could not apply AniList metadata to new entry %s", entry.get("id"))
         entry_id = int(entry["id"])
         session = _build_mobile_session(
             device_id,
@@ -1811,12 +2081,17 @@ def process_action(device: dict[str, Any], data: dict[str, Any]) -> dict[str, An
     cached = _dedupe_lookup(event_id, device_id)
     if cached is not None:
         return cached
+    prefetched_anilist = None
+    if req.action == "add_entry":
+        prefetched_anilist = _prefetch_add_entry_anilist(device_id, req.tab_id)
     with _LOCK:
         cached = _dedupe_lookup(event_id, device_id)
         if cached is not None:
             return cached
         try:
-            response = _handle_action(device, req)
+            response = _handle_action(
+                device, req, prefetched_anilist=prefetched_anilist
+            )
         except AppError:
             raise
         except Exception:

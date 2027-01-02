@@ -902,6 +902,105 @@ def add_manual_entry(payload: dict[str, Any]) -> dict[str, Any]:
         return _insert_entry_row(conn, values)
 
 
+def apply_anilist_metadata(
+    entry_id: int,
+    media: dict[str, Any],
+    *,
+    include_seasons: bool = True,
+) -> dict[str, Any]:
+    """Attach confident AniList metadata to an existing manual/list entry.
+
+    Phone-added entries start as manual rows with site metadata but no AniList
+    id or genres, so they land in the wrong list whenever Romance splitting is
+    on.  Fill in the missing metadata while preserving the site cover/counts,
+    progress, placement override and any user-edited status.
+    """
+
+    anilist_id = _maybe_int(media.get("anilist_id"))
+    if anilist_id is not None and anilist_id <= 0:
+        anilist_id = None
+    with db_session() as conn:
+        options = ranking_options(conn)
+        row = conn.execute(
+            "SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)
+        ).fetchone()
+        if not row:
+            raise NotFoundError(f"Entry #{entry_id} was not found.")
+        existing = row_to_entry(row, **options)
+        if (
+            anilist_id is None
+            or existing.get("anilist_id") not in (None, anilist_id)
+            or str(existing.get("media_type") or "") != str(media.get("media_type") or "")
+        ):
+            return existing
+        fields: dict[str, Any] = {}
+        existing_genres = [
+            str(genre).strip()
+            for genre in (existing.get("genres") or [])
+            if str(genre).strip()
+        ]
+        genres = media.get("genres")
+        if not existing_genres and isinstance(genres, list):
+            cleaned_genres = [str(genre).strip() for genre in genres if str(genre).strip()]
+            if cleaned_genres:
+                fields["genres"] = cleaned_genres[:20]
+        if not str(existing.get("cover_image") or "").strip():
+            cover = str(media.get("cover_image") or "").strip()
+            if cover:
+                fields["cover_image"] = cover
+        media_total = _maybe_int(media.get("total_units"))
+        if existing.get("total_units") is None and media_total and media_total > 0:
+            fields["total_units"] = media_total
+        media_latest = _maybe_int(media.get("latest_aired_unit"))
+        existing_latest = _maybe_int(existing.get("latest_aired_unit")) or 0
+        if media_latest and media_latest > existing_latest:
+            fields["latest_aired_unit"] = media_latest
+        media_status = str(media.get("status") or "").upper()
+        if (
+            not existing.get("last_synced_at")
+            and existing.get("status") == "FINISHED"
+            and media_status in ("RELEASING", "HIATUS", "NOT_YET_RELEASED")
+        ):
+            fields["status"] = media_status
+        for field in ("next_airing_at", "next_airing_episode"):
+            if existing.get(field) is None and media.get(field) is not None:
+                fields[field] = media.get(field)
+        if existing.get("next_release") is None and isinstance(media.get("next_release"), dict):
+            fields["next_release"] = media["next_release"]
+        season_ids = _clean_season_ids(media.get("season_ids"))
+        if len(season_ids) < 2:
+            season_ids = [anilist_id]
+        fields["season_ids"] = season_ids
+        if include_seasons:
+            new_seasons = _clean_seasons(media.get("seasons"))
+            if len(new_seasons) >= 2 and len(existing.get("seasons") or []) < 2:
+                initialized = _initialize_season_progress(
+                    new_seasons,
+                    int(existing.get("progress") or 0),
+                    bool(existing.get("user_completed")),
+                )
+                fields["seasons"] = initialized
+                fields["progress"] = sum(int(season["progress"]) for season in initialized)
+                fields["user_completed"] = bool(initialized) and all(
+                    bool(season["completed"]) for season in initialized
+                )
+        updated = _apply_update(conn, existing, fields) if fields else existing
+        conflict = conn.execute(
+            "SELECT id FROM media_entries WHERE anilist_id = ? AND id != ?",
+            (anilist_id, int(entry_id)),
+        ).fetchone()
+        if existing.get("anilist_id") is None and not conflict:
+            conn.execute(
+                "UPDATE media_entries SET anilist_id = ?, last_synced_at = ? WHERE id = ?",
+                (anilist_id, utc_now_iso(), int(entry_id)),
+            )
+            row = conn.execute(
+                "SELECT * FROM media_entries WHERE id = ?", (int(entry_id),)
+            ).fetchone()
+            updated = row_to_entry(row, **options)
+        return updated
+
+
 def _apply_update(
     conn: sqlite3.Connection, existing: dict[str, Any], fields: dict[str, Any]
 ) -> dict[str, Any]:

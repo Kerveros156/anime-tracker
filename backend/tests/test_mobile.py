@@ -55,6 +55,11 @@ def mobile_env(tmp_path, monkeypatch):
         return proc
 
     monkeypatch.setattr(tracking, "_spawn_browser", fake_spawn)
+    # Metadata lookups are explicitly opted into by the tests that need them;
+    # everything else stays offline and deterministic.
+    monkeypatch.setattr(mobile, "_lookup_anilist_media", lambda title, media_type: None)
+    with mobile._ANILIST_STATE_LOCK:
+        mobile._ANILIST_LOOKUP_FAILED.clear()
     tracking.reset_runtime_for_tests()
     with mobile._LOCK:
         mobile._SESSIONS.clear()
@@ -62,7 +67,10 @@ def mobile_env(tmp_path, monkeypatch):
         mobile._RATE_LIMITS.clear()
         mobile._LAST_ERROR = None
     yield {"data_dir": data_dir, "spawned": spawned}
+    mobile._wait_for_anilist_enrichment(5.0)
     tracking.reset_runtime_for_tests()
+    with mobile._ANILIST_STATE_LOCK:
+        mobile._ANILIST_LOOKUP_FAILED.clear()
     with mobile._LOCK:
         mobile._SESSIONS.clear()
         mobile._TAB_CONTEXT.clear()
@@ -1246,3 +1254,223 @@ def test_real_listener_starts_and_stops(mobile_env):
     finally:
         mobile.stop_listener()
     assert mobile._listener_running() is False
+
+
+def _fake_romance_metadata():
+    return {
+        ("Fuufu Ijou, Koibito Miman.", "MANGA"): {
+            "anilist_id": 105011,
+            "title": "Fuufu Ijou, Koibito Miman.",
+            "media_type": "MANGA",
+            "genres": ["Comedy", "Drama", "Ecchi", "Romance"],
+            "cover_image": "https://s4.anilist.co/file/anilistcdn/media/manga/cover/fuufu.jpg",
+            "status": "RELEASING",
+            "total_units": None,
+            "latest_aired_unit": 90,
+            "seasons": [],
+            "season_ids": [105011],
+            "next_release": {"kind": "chapter", "date": "2027-01-05"},
+        },
+        ("More than a Married Couple, but Not Lovers.", "ANIME"): {
+            "anilist_id": 141949,
+            "title": "More than a Married Couple, but Not Lovers.",
+            "media_type": "ANIME",
+            "genres": ["Comedy", "Drama", "Ecchi", "Romance"],
+            "cover_image": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/married.jpg",
+            "status": "FINISHED",
+            "total_units": 12,
+            "latest_aired_unit": 12,
+            "seasons": [],
+            "season_ids": [141949],
+            "next_release": None,
+        },
+    }
+
+
+def test_mobile_added_entries_get_anilist_metadata_and_romance_category(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    table = _fake_romance_metadata()
+    monkeypatch.setattr(
+        mobile,
+        "_lookup_anilist_media",
+        lambda title, media_type: table.get((title, media_type)),
+    )
+    set_split = client.put("/api/settings", json={"romance_category": True})
+    assert set_split.status_code == 200, set_split.text
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+
+    # Manga added straight from a WeebCentral chapter page.
+    manga_title = "Fuufu Ijou, Koibito Miman."
+    manga_key = "ROMANCEMANGA000000000000000"
+    manga_url = weeb_chapter_url("ROMCH1")
+    res, _ = observe(
+        mobile_client,
+        token,
+        href=manga_url,
+        facts=weeb_chapter_facts(1, title=manga_title, key=manga_key),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, action_id="add_entry").json()
+    assert added["ok"] is True
+    manga = entries.get_entry(added["entry_id"])
+    assert manga["media_type"] == "MANGA"
+    assert manga["anilist_id"] == 105011
+    assert "Romance" in manga["genres"]
+    assert manga["category"] == "ROMANCE"
+    assert manga["cover_image"] == table[(manga_title, "MANGA")]["cover_image"]
+    assert manga["latest_aired_unit"] == 90
+    assert manga["status"] == "RELEASING"
+
+    # Anime added straight from an AnimePahe play page.
+    anime_title = "More than a Married Couple, but Not Lovers."
+    anime_key = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
+    anime_url = f"https://animepahe.pw/play/{anime_key}/ep1"
+    res, _ = observe(
+        mobile_client,
+        token,
+        tab_id="tab-anime",
+        href=anime_url,
+        facts=anime_play_facts(1, title=anime_title, key=anime_key),
+    )
+    assert res.json()["overlay"]["title"] == "Not in your list yet"
+    added = action(mobile_client, token, tab_id="tab-anime", action_id="add_entry").json()
+    assert added["ok"] is True
+    anime = entries.get_entry(added["entry_id"])
+    assert anime["media_type"] == "ANIME"
+    assert anime["anilist_id"] == 141949
+    assert "Romance" in anime["genres"]
+    assert anime["category"] == "ROMANCE"
+    assert anime["cover_image"] == table[(anime_title, "ANIME")]["cover_image"]
+    assert anime["total_units"] == 12
+    assert anime["latest_aired_unit"] == 12
+    assert anime["status"] == "FINISHED"
+
+    romance = client.get("/api/entries?media_type=ROMANCE").json()
+    assert {item["title"] for item in romance} == {manga_title, anime_title}
+    non_romance = client.get("/api/entries?media_type=NON_ROMANCE").json()
+    assert non_romance == []
+
+
+def test_existing_genreless_mobile_entry_is_repaired_on_observation(
+    client, mobile_client, mobile_env, monkeypatch
+):
+    enable_mobile(client, monkeypatch)
+    table = _fake_romance_metadata()
+    monkeypatch.setattr(
+        mobile,
+        "_lookup_anilist_media",
+        lambda title, media_type: table.get((title, media_type)),
+    )
+    assert client.put("/api/settings", json={"romance_category": True}).status_code == 200
+
+    title = "Fuufu Ijou, Koibito Miman."
+    site_cover = "https://temp.compsci88.com/cover/fallback/fuufu.jpg"
+    existing = add_entry(
+        client,
+        title,
+        "MANGA",
+        progress=5,
+        total_units=None,
+        latest_aired_unit=81,
+        status="RELEASING",
+        cover_image=site_cover,
+    )
+    assert existing["genres"] == []
+    assert existing["category"] == "NON_ROMANCE"
+
+    token = pair(mobile_client, create_code(client)["code"])["token"]
+    key = "OLDFUUFUENTRY000000000000000"
+    series_url = f"https://weebcentral.com/series/{key}"
+    first, _ = observe(
+        mobile_client,
+        token,
+        href=series_url,
+        facts={
+            "series": {"key": key, "url": series_url, "title": title},
+            "unitsBusy": False,
+            "units": [],
+        },
+    )
+    assert first.json()["overlay"]["title"] == "Is this the right series?"
+    confirmed = action(mobile_client, token, action_id="confirm_candidate").json()
+    assert confirmed["linked"] is True
+
+    observe(
+        mobile_client,
+        token,
+        href=weeb_chapter_url("OLDCH6"),
+        facts=weeb_chapter_facts(6, title=title, key=key),
+        reader={"available": True, "ready": True, "atEnd": False, "scrolled": False, "mode": "strip"},
+    )
+    mobile._wait_for_anilist_enrichment(3.0)
+    repaired = entries.get_entry(existing["id"])
+    assert repaired["anilist_id"] == 105011
+    assert "Romance" in repaired["genres"]
+    assert repaired["category"] == "ROMANCE"
+    assert repaired["title"] == title
+    assert repaired["cover_image"] == site_cover
+    assert repaired["progress"] == 5
+    assert repaired["latest_aired_unit"] == 90
+    assert repaired["status"] == "RELEASING"
+    assert repaired["romance_override"] is None
+
+    romance = client.get("/api/entries?media_type=ROMANCE").json()
+    assert [item["title"] for item in romance] == [title]
+
+
+def test_lookup_requires_exact_anilist_title_match_and_groups_anime(client, monkeypatch):
+    calls = []
+
+    async def fake_search(query, media_type, *, per_page=20):
+        calls.append((query, media_type, per_page))
+        if media_type == "MANGA":
+            return {
+                "results": [
+                    {
+                        "anilist_id": 1,
+                        "title": "One Piece Film: Red",
+                        "media_type": "MANGA",
+                        "format": "MANGA",
+                        "genres": ["Action"],
+                    }
+                ]
+            }
+        return {
+            "results": [
+                {
+                    "anilist_id": 21,
+                    "title": "One Piece",
+                    "media_type": "ANIME",
+                    "format": "TV",
+                    "genres": ["Action", "Adventure"],
+                }
+            ]
+        }
+
+    async def fake_fetch(anilist_id):
+        assert anilist_id == 21
+        return {
+            "anilist_id": 21,
+            "title": "One Piece",
+            "media_type": "ANIME",
+            "format": "TV",
+            "genres": ["Action", "Adventure", "Comedy"],
+            "total_units": 1100,
+            "latest_aired_unit": 1100,
+            "status": "RELEASING",
+        }
+
+    monkeypatch.setattr(mobile.anilist, "search_anilist", fake_search)
+    monkeypatch.setattr(mobile.anilist, "fetch_media_for_entry", fake_fetch)
+
+    # Prefix-only match must not assign genres/category.
+    assert mobile._lookup_anilist_media("One Piece", "MANGA") is None
+    grouped = mobile._lookup_anilist_media("One Piece", "ANIME")
+    assert grouped is not None
+    assert grouped["anilist_id"] == 21
+    assert grouped["total_units"] == 1100
+    assert "Comedy" in grouped["genres"]
+    assert calls[0][1] == "MANGA" and calls[1][1] == "ANIME"
