@@ -2,11 +2,9 @@ package com.animetracker.mobile
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,10 +13,11 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
-import android.widget.Button
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.mozilla.geckoview.AllowOrDeny
@@ -46,16 +45,20 @@ class BrowserActivity : Activity() {
     private var initialUrl = "https://animepahe.pw/"
     private var initialOpened = false
 
+    private lateinit var ui: Ui
+    private lateinit var chrome: LinearLayout
     private lateinit var toolbar: LinearLayout
     private lateinit var geckoView: GeckoView
     private lateinit var pageNotice: TextView
     private lateinit var titleText: TextView
-    private lateinit var tabsButton: Button
-    private lateinit var backButton: Button
+    private lateinit var tabsButton: TextView
+    private lateinit var backButton: android.widget.ImageView
+    private lateinit var progressBar: ProgressBar
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        ui = Ui(this)
         initialUrl = intent.getStringExtra("url")?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
             ?: initialUrl
         buildUi()
@@ -86,40 +89,79 @@ class BrowserActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
         }
+        chrome = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.PAPER_50)
+        }
         toolbar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(Color.parseColor("#172018"))
-            setPadding(dp(6), dp(5), dp(6), dp(5))
+            setPadding(ui.dp(8), ui.dp(7), ui.dp(8), ui.dp(7))
         }
-        backButton = toolButton("‹")
-        backButton.textSize = 24f
-        backButton.setOnClickListener { handleBack() }
-        val reload = toolButton("↻")
-        reload.setOnClickListener { activeTab()?.session?.reload() }
-        titleText = TextView(this).apply {
-            text = "Loading..."
-            textSize = 12.5f
-            setTextColor(Color.WHITE)
+        backButton = ui.iconButton(
+            R.drawable.ic_arrow_back,
+            "Back",
+            tint = Palette.INK,
+            kind = Ui.ButtonKind.GHOST,
+            sizeDp = 34,
+        ) { handleBack() }
+        addToolbarButton(backButton)
+        val reload = ui.iconButton(
+            R.drawable.ic_refresh,
+            "Reload",
+            tint = Palette.INK,
+            kind = Ui.ButtonKind.GHOST,
+            sizeDp = 34,
+        ) { activeTab()?.session?.reload() }
+        addToolbarButton(reload)
+
+        titleText = ui.text("Loading…", 12.5f, ui.sansSemibold, Palette.INK, null, 1.15f).apply {
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(6), 0, dp(6), 0)
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = ui.dp(4)
+                marginEnd = ui.dp(6)
+            }
         }
-        tabsButton = toolButton("Tabs 1")
-        tabsButton.setOnClickListener { showTabsDialog() }
-        val newTab = toolButton("+")
-        newTab.textSize = 21f
-        newTab.setOnClickListener { showNewTabDialog() }
-        val home = toolButton("⌂")
-        home.setOnClickListener { finish() }
-        toolbar.addView(backButton)
-        toolbar.addView(reload)
         toolbar.addView(titleText)
+
+        tabsButton = ui.button(
+            "1",
+            Ui.ButtonKind.GHOST,
+            R.drawable.ic_tabs,
+            heightDp = 34,
+            textSize = 11f,
+            horizontalPadDp = 9,
+        ) { showTabsDialog() }.apply {
+            contentDescription = "Tabs"
+        }
+        (tabsButton.layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(5)
         toolbar.addView(tabsButton)
+
+        val newTab = ui.iconButton(
+            R.drawable.ic_add,
+            "New tab",
+            tint = Palette.INK,
+            kind = Ui.ButtonKind.GHOST,
+            sizeDp = 34,
+        ) { showNewTabDialog() }
         toolbar.addView(newTab)
-        toolbar.addView(home)
-        root.addView(toolbar)
+        chrome.addView(toolbar)
+
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 100
+            progressTintList = ColorStateList.valueOf(Palette.BRAND_500)
+            progressBackgroundTintList = ColorStateList.valueOf(Palette.PAPER_200)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(3))
+            visibility = View.GONE
+        }
+        chrome.addView(progressBar)
+        chrome.addView(View(this).apply {
+            setBackgroundColor(Palette.alpha(Palette.INK, 0.18f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1.5f))
+        })
+        root.addView(chrome)
 
         val browserFrame = FrameLayout(this)
         geckoView = GeckoView(this)
@@ -129,58 +171,53 @@ class BrowserActivity : Activity() {
         // unexplained black area.
         browserFrame.addView(
             geckoView,
-            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
         )
         pageNotice = TextView(this).apply {
-            text = "Starting browser..."
-            textSize = 13f
-            setTextColor(Color.WHITE)
+            text = "Starting browser…"
+            textSize = 12.5f
+            setTypeface(ui.sansMedium)
+            setTextColor(Palette.INK)
             gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(0xB3000000.toInt())
-                cornerRadius = dp(12).toFloat()
-            }
+            maxLines = 5
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setLineSpacing(0f, 1.3f)
+            background = ui.box(
+                fill = Palette.PAPER_50,
+                radiusDp = 14f,
+                strokeDp = 1.5f,
+                strokeColor = Palette.alpha(Palette.INK, 0.25f),
+                shadowDp = 3f,
+                shadowColor = Palette.alpha(Palette.INK, 0.25f),
+            )
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(19), ui.dp(15))
         }
         browserFrame.addView(
             pageNotice,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            ).apply { setMargins(dp(16), dp(16), dp(16), 0) }
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ).apply { setMargins(ui.dp(16), ui.dp(16), ui.dp(16), 0) },
         )
         root.addView(
             browserFrame,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f),
         )
         setContentView(root)
     }
 
-    private fun toolButton(label: String): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(Color.WHITE)
-            minWidth = 0
-            minimumWidth = dp(38)
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(dp(9), dp(8), dp(9), dp(8))
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(Color.parseColor("#2A352B"))
-                cornerRadius = dp(10).toFloat()
-            }
-            stateListAnimator = null
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(5) }
+    private fun addToolbarButton(view: View) {
+        val lp = view.layoutParams
+        if (lp is LinearLayout.LayoutParams) {
+            lp.marginEnd = ui.dp(5)
+        } else {
+            view.layoutParams = LinearLayout.LayoutParams(
+                ui.dp(36),
+                ui.dp(36),
+            ).apply { marginEnd = ui.dp(5) }
         }
+        toolbar.addView(view)
     }
 
     private fun loadInitialOnce() {
@@ -212,11 +249,17 @@ class BrowserActivity : Activity() {
         pageNotice.visibility = View.GONE
     }
 
+    private fun setLoading(active: Boolean) {
+        progressBar.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) progressBar.progress = 18 else progressBar.progress = 0
+    }
+
     private fun openNewTab(url: String) {
         if (fullscreen) setFullscreen(false)
         val tab = createTabObject(url)
         activateTab(tabs.indexOf(tab))
-        showPageNotice("Loading...\n$url")
+        showPageNotice("Loading page…\n$url")
+        setLoading(true)
         tab.session.loadUri(url)
     }
 
@@ -230,6 +273,7 @@ class BrowserActivity : Activity() {
         activeIndex = index
         geckoView.setSession(tab.session)
         hidePageNotice()
+        setLoading(false)
         updateToolbar()
     }
 
@@ -267,7 +311,10 @@ class BrowserActivity : Activity() {
             }
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
-                if (activeTab() === tab) hidePageNotice()
+                if (activeTab() === tab) {
+                    hidePageNotice()
+                    setLoading(false)
+                }
             }
         }
         tab.session.navigationDelegate = object : GeckoSession.NavigationDelegate {
@@ -308,6 +355,7 @@ class BrowserActivity : Activity() {
                 error: org.mozilla.geckoview.WebRequestError,
             ): GeckoResult<String>? {
                 if (activeTab() === tab) {
+                    setLoading(false)
                     val detail = when (error.category) {
                         org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_SECURITY -> "security error"
                         org.mozilla.geckoview.WebRequestError.ERROR_CATEGORY_NETWORK -> "network error"
@@ -353,14 +401,18 @@ class BrowserActivity : Activity() {
         tab.session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 if (activeTab() === tab) {
-                    showPageNotice("Loading...\n$url")
+                    showPageNotice("Loading page…\n$url")
+                    setLoading(true)
                     updateToolbar()
                 }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 if (activeTab() === tab) {
-                    if (success) hidePageNotice() else if (pageNotice.text.startsWith("Loading")) {
+                    setLoading(false)
+                    if (success) {
+                        hidePageNotice()
+                    } else if (pageNotice.text.startsWith("Loading")) {
                         showPageNotice("Page did not finish loading.\nUse Reload to try again.")
                     }
                     updateToolbar()
@@ -374,58 +426,105 @@ class BrowserActivity : Activity() {
         val label = tab.title.ifBlank { tab.url.ifBlank { "New tab" } }
         titleText.text = label
         backButton.isEnabled = tab.canGoBack
-        backButton.alpha = if (tab.canGoBack) 1f else 0.45f
-        tabsButton.text = "Tabs ${tabs.size}"
+        backButton.alpha = if (tab.canGoBack) 1f else 0.4f
+        tabsButton.text = tabs.size.toString()
     }
 
     private fun showTabsDialog() {
-        val labels = tabs.mapIndexed { index, tab ->
-            val prefix = if (index == activeIndex) "● " else "○ "
-            prefix + (tab.title.ifBlank { tab.url.ifBlank { "New tab" } })
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Tabs")
-            .setItems(labels) { _, which -> activateTab(which) }
-            .setPositiveButton("New tab") { _, _ -> showNewTabDialog() }
-            .setNeutralButton("Close current") { _, _ ->
-                if (tabs.size > 1) closeCurrentTab() else finish()
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "BROWSER",
+            "Tabs",
+            "${tabs.size} open ${if (tabs.size == 1) "tab" else "tabs"}",
+        )
+        tabs.forEachIndexed { index, tab ->
+            val row = ui.optionRow(
+                R.drawable.ic_globe,
+                tab.title.ifBlank { tab.url.ifBlank { "New tab" } },
+                tab.url,
+                active = index == activeIndex,
+                iconTint = if (index == activeIndex) Palette.BRAND_700 else Palette.INK_500,
+            ) {
+                sheet.dismiss()
+                activateTab(index)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            sheet.add(row)
+            if (index < tabs.size - 1) sheet.addSpacer(6)
+        }
+        val close = ui.button("Close current", Ui.ButtonKind.GHOST_DANGER, R.drawable.ic_close, heightDp = 40, textSize = 12f) {
+            sheet.dismiss()
+            if (tabs.size > 1) closeCurrentTab() else finish()
+        }
+        val newTab = ui.button("New tab", Ui.ButtonKind.PRIMARY, R.drawable.ic_add, heightDp = 40, textSize = 12f) {
+            sheet.dismiss()
+            showNewTabDialog()
+        }
+        sheet.addActionRow(close, newTab)
+        sheet.show()
     }
 
     private fun showNewTabDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("Open in new tab")
-            .setItems(arrayOf("AnimePahe", "WeebCentral", "Enter address")) { _, which ->
-                when (which) {
-                    0 -> openNewTab("https://animepahe.pw/")
-                    1 -> openNewTab("https://weebcentral.com/")
-                    else -> showAddressDialog()
-                }
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
+        val sheet = SheetDialog(this, ui, "BROWSER", "Open in new tab", "Pick a tracked site or type an address.")
+        val anime = ui.optionRow(R.drawable.ic_play, "AnimePahe", "animepahe.pw") {
+            sheet.dismiss()
+            openNewTab("https://animepahe.pw/")
+        }
+        val manga = ui.optionRow(R.drawable.ic_book, "WeebCentral", "weebcentral.com", iconTint = Palette.INDIGO_DEEP) {
+            sheet.dismiss()
+            openNewTab("https://weebcentral.com/")
+        }
+        val address = ui.optionRow(R.drawable.ic_globe, "Enter address", "Open any http(s) link", iconTint = Palette.INK_600) {
+            sheet.dismiss()
+            showAddressDialog()
+        }
+        sheet.add(anime)
+        sheet.addSpacer(8)
+        sheet.add(manga)
+        sheet.addSpacer(8)
+        sheet.add(address)
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 38, textSize = 12f) {
+            sheet.dismiss()
+        }
+        sheet.addActionRow(cancel)
+        sheet.show()
     }
 
     private fun showAddressDialog() {
-        val input = EditText(this).apply {
-            hint = "https://..."
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setSingleLine(true)
+        val sheet = SheetDialog(this, ui, "BROWSER", "Enter address", "Type a full http(s) URL or a domain name.")
+        val input = ui.field(
+            "https://...",
+            "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            EditorInfo.IME_ACTION_GO,
+        )
+        sheet.add(ui.fieldLabel("Address"))
+        sheet.add(input)
+        val status = ui.body("", 12f, Palette.AMBER_DARK).apply { visibility = View.GONE }
+        status.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = ui.dp(10) }
+        sheet.add(status)
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
         }
-        AlertDialog.Builder(this)
-            .setTitle("Enter address")
-            .setView(input)
-            .setPositiveButton("Open") { _, _ ->
-                var url = input.text.toString().trim()
-                if (url.isNotBlank() && !url.startsWith("http://") && !url.startsWith("https://")) {
-                    url = "https://$url"
-                }
-                if (url.isNotBlank()) openNewTab(url)
+        val open = ui.button("Open", Ui.ButtonKind.PRIMARY, R.drawable.ic_arrow_forward, heightDp = 40, textSize = 12.5f) {}
+        open.setOnClickListener {
+            var url = input.text.toString().trim()
+            if (url.isBlank()) {
+                status.visibility = View.VISIBLE
+                status.text = "Enter an address first."
+                return@setOnClickListener
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                url = "https://$url"
+            }
+            sheet.dismiss()
+            openNewTab(url)
+        }
+        sheet.addActionRow(cancel, open)
+        sheet.show()
     }
 
     private fun handleBack() {
@@ -449,7 +548,7 @@ class BrowserActivity : Activity() {
     @SuppressLint("InlinedApi")
     private fun setFullscreen(full: Boolean) {
         fullscreen = full
-        toolbar.visibility = if (full) View.GONE else View.VISIBLE
+        chrome.visibility = if (full) View.GONE else View.VISIBLE
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = if (full) {
             (View.SYSTEM_UI_FLAG_FULLSCREEN or
@@ -478,6 +577,4 @@ class BrowserActivity : Activity() {
         }
         super.onDestroy()
     }
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
 }

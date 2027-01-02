@@ -2,13 +2,8 @@ package com.animetracker.mobile
 
 import android.Manifest
 import android.app.Activity
-import android.app.AlertDialog
-import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -17,41 +12,43 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.BaseAdapter
-import android.widget.Button
+import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import java.util.TimeZone
 
 class MainActivity : Activity() {
     private val app: TrackerApp get() = application as TrackerApp
-    private lateinit var statusText: TextView
-    private lateinit var pairButton: Button
-    private lateinit var syncButton: Button
-    private lateinit var addButton: Button
-    private lateinit var settingsButton: Button
-    private lateinit var listView: ListView
-    private lateinit var emptyView: LinearLayout
-    private lateinit var emptyTitle: TextView
-    private lateinit var emptyBody: TextView
-    private lateinit var adapter: LibraryAdapter
-    private lateinit var filterAll: TextView
-    private lateinit var filterAnime: TextView
-    private lateinit var filterManga: TextView
+    private lateinit var ui: Ui
 
+    private lateinit var listScroll: ScrollView
+    private lateinit var statusScroll: ScrollView
+    private lateinit var listRows: LinearLayout
+    private lateinit var statusRows: LinearLayout
+    private lateinit var statusSummary: LinearLayout
+    private lateinit var countStamp: TextView
+    private lateinit var statusCountStamp: TextView
+    private lateinit var syncLine: TextView
+    private lateinit var segmentsRow: LinearLayout
+    private lateinit var searchField: TrackerSearchField
+    private lateinit var actionRow: LinearLayout
+    private lateinit var syncTopButton: ImageView
+    private lateinit var navList: NavItem
+    private lateinit var navStatus: NavItem
+
+    private var page = "list"
     private var filter = "ALL"
+    private var query = ""
+    private var queryText = ""
     private var allEntries: JSONArray = JSONArray()
+    private var lastContentSig = ""
+
     private val main = Handler(Looper.getMainLooper())
     private val busListener: () -> Unit = { refresh() }
     private val pollRunnable = object : Runnable {
@@ -62,6 +59,13 @@ class MainActivity : Activity() {
         }
     }
 
+    private class NavItem(
+        val container: LinearLayout,
+        val indicator: View,
+        val icon: ImageView,
+        val label: TextView,
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (
@@ -70,9 +74,10 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4107)
         }
+        ui = Ui(this)
         buildUi()
-        adapter = LibraryAdapter(this)
-        listView.adapter = adapter
+        showPage("list")
+        refresh()
     }
 
     override fun onStart() {
@@ -88,175 +93,1026 @@ class MainActivity : Activity() {
         main.removeCallbacks(pollRunnable)
     }
 
+    // ------------------------------------------------------------------
+    // Layout
+    // ------------------------------------------------------------------
+
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(color(R.color.paper))
+            background = PaperDrawable(this@MainActivity)
         }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(8))
-        }
-        val titleRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val title = TextView(this).apply {
-            text = "Anime Tracker"
-            textSize = 26f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(R.color.ink))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        settingsButton = pillButton("Settings", filled = false)
-        settingsButton.setOnClickListener { showSettingsDialog() }
-        titleRow.addView(title)
-        titleRow.addView(settingsButton)
-        header.addView(titleRow)
-
-        statusText = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(color(R.color.ink_muted))
-            setPadding(0, dp(4), 0, dp(10))
-        }
-        header.addView(statusText)
-
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        pairButton = pillButton("Pair with desktop", filled = true)
-        pairButton.setOnClickListener { showPairDialog(app.prefs.serverUrl) }
-        syncButton = pillButton("Sync now", filled = false)
-        syncButton.setOnClickListener {
-            app.sync.syncAsync(forced = true)
-            Toast.makeText(this, "Syncing with desktop...", Toast.LENGTH_SHORT).show()
-            main.postDelayed({ refresh() }, 900)
-        }
-        addButton = pillButton("+ Add title", filled = true)
-        addButton.setOnClickListener { showAddDialog() }
-        actions.addView(pairButton)
-        actions.addView(syncButton)
-        actions.addView(addButton)
-        header.addView(actions)
-
-        val filters = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(18), dp(12), dp(18), dp(6))
-        }
-        filterAll = filterChip("All")
-        filterAnime = filterChip("Anime")
-        filterManga = filterChip("Manga")
-        filterAll.setOnClickListener { setFilter("ALL") }
-        filterAnime.setOnClickListener { setFilter("ANIME") }
-        filterManga.setOnClickListener { setFilter("MANGA") }
-        filters.addView(filterAll)
-        filters.addView(filterAnime)
-        filters.addView(filterManga)
-        header.addView(filters)
-        root.addView(header)
+        root.addView(buildTopBar())
 
         val content = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        listView = ListView(this).apply {
-            divider = android.graphics.drawable.ColorDrawable(Color.TRANSPARENT)
-            dividerHeight = dp(2)
+
+        // My List
+        listScroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             clipToPadding = false
-            setPadding(dp(12), dp(4), dp(12), dp(16))
-            setBackgroundColor(Color.TRANSPARENT)
-            setOnItemClickListener { _, _, position, _ ->
-                val item = this@MainActivity.adapter.itemAt(position)
-                openEntry(item)
+            isVerticalScrollBarEnabled = false
+            visibility = View.VISIBLE
+        }
+        val listContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28))
+        }
+        listContent.addView(buildListHeader())
+        listContent.addView(buildControlPanel())
+        listContent.addView(buildSectionHeading("Rankings", "Tap a title to jump to its next episode or chapter."))
+        listRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(12) }
+        }
+        listContent.addView(listRows)
+        listScroll.addView(
+            listContent,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        content.addView(
+            listScroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+
+        // Status
+        statusScroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
+            visibility = View.GONE
+        }
+        val statusContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ui.dp(16), 0, ui.dp(16), ui.dp(28))
+        }
+        statusContent.addView(buildStatusHeader())
+        statusSummary = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(12) }
+        }
+        statusContent.addView(statusSummary)
+        statusContent.addView(
+            buildSectionHeading("In progress", "A read-only pulse of the titles you are still watching or reading."),
+        )
+        statusRows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(12) }
+        }
+        statusContent.addView(statusRows)
+        statusScroll.addView(
+            statusContent,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT),
+        )
+        content.addView(
+            statusScroll,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT),
+        )
+        root.addView(content)
+
+        root.addView(View(this).apply {
+            setBackgroundColor(Palette.alpha(Palette.PAPER_50, 0.14f))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ui.dp(1.5f))
+        })
+        root.addView(buildBottomNav())
+        setContentView(root)
+    }
+
+    private fun buildTopBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(12), ui.dp(8))
+        }
+        bar.addView(SealView(this, 36))
+        val titles = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = ui.dp(11)
             }
         }
-        content.addView(listView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        titles.addView(ui.text("Anime Tracker", 19f, ui.display, Palette.INK, -0.02f))
+        titles.addView(ui.text("LOCAL LEDGER · PHONE", 8.5f, ui.monoMedium, Palette.INK_500, 0.16f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(2) }
+        })
+        bar.addView(titles)
+        syncTopButton = ui.iconButton(
+            R.drawable.ic_sync,
+            "Sync now",
+            tint = Palette.INK,
+            kind = Ui.ButtonKind.GHOST,
+            sizeDp = 36,
+        ) { syncNowOrPair() }
+        bar.addView(syncTopButton)
+        return bar
+    }
 
-        emptyView = LinearLayout(this).apply {
+    private fun buildListHeader(): LinearLayout {
+        val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(34), dp(30), dp(34), dp(30))
+            setPadding(0, ui.dp(14), 0, 0)
         }
-        emptyTitle = TextView(this).apply {
-            textSize = 19f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(R.color.ink))
-            gravity = Gravity.CENTER
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        emptyBody = TextView(this).apply {
-            textSize = 14f
-            setTextColor(color(R.color.ink_muted))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(8), 0, dp(16))
-            setLineSpacing(dp(3).toFloat(), 1f)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val emptyAction = pillButton("Open browser", filled = true)
-        emptyAction.setOnClickListener { openBrowser("https://animepahe.pw/") }
-        emptyView.addView(emptyTitle)
-        emptyView.addView(emptyBody)
-        emptyView.addView(emptyAction)
-        content.addView(emptyView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        root.addView(content)
-        setContentView(root)
+        col.addView(ui.horizontalRuleWithEyebrow("The ledger"))
+        col.addView(ui.displayTitle("My List", 32f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(9) }
+        })
+        row.addView(col)
+        countStamp = ui.stamp("0 titles", R.drawable.ic_list)
+        row.addView(countStamp)
+        wrap.addView(row)
+
+        syncLine = ui.text("", 11f, ui.sansMedium, Palette.INK_500, null, 1.35f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(9) }
+        }
+        wrap.addView(syncLine)
+        return wrap
+    }
+
+    private fun buildControlPanel(): LinearLayout {
+        val panel = ui.panel(radiusDp = 16f, shadowDp = 4f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(14) }
+        }
+        segmentsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        panel.addView(segmentsRow)
+
+        searchField = TrackerSearchField(this, ui, "Search your list…") { raw ->
+            queryText = raw.trim()
+            query = queryText.lowercase()
+            renderListRows()
+        }
+        (searchField.layoutParams as LinearLayout.LayoutParams).topMargin = ui.dp(10)
+        panel.addView(searchField)
+
+        actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10) }
+        }
+        panel.addView(actionRow)
+        return panel
+    }
+
+    private fun buildSectionHeading(title: String, subtitle: String): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(22) }
+            addView(ui.heading(title, 20f))
+            addView(ui.body(subtitle, 11.5f, Palette.INK_500).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = ui.dp(3) }
+            })
+        }
+    }
+
+    private fun buildStatusHeader(): LinearLayout {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, ui.dp(14), 0, 0)
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(ui.horizontalRuleWithEyebrow("Now showing"))
+        col.addView(ui.displayTitle("Status", 32f).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(9) }
+        })
+        row.addView(col)
+        statusCountStamp = ui.stamp("0 in progress", R.drawable.ic_activity)
+        row.addView(statusCountStamp)
+        wrap.addView(row)
+        wrap.addView(ui.body("Only your active, unfinished titles — everything you're still watching or reading.", 12.5f, Palette.INK_600).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10) }
+        })
+        return wrap
+    }
+
+    private fun buildBottomNav(): LinearLayout {
+        val nav = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Palette.NIGHT)
+            setPadding(ui.dp(6), 0, ui.dp(6), ui.dp(4))
+        }
+        navList = buildNavItem(R.drawable.ic_list, "My List") { showPage("list") }
+        navStatus = buildNavItem(R.drawable.ic_activity, "Status") { showPage("status") }
+        val navBrowse = buildNavItem(R.drawable.ic_globe, "Browse") {
+            openBrowser("https://animepahe.pw/")
+        }
+        val navSettings = buildNavItem(R.drawable.ic_settings, "Settings") { showSettingsDialog() }
+        nav.addView(navList.container)
+        nav.addView(navStatus.container)
+        nav.addView(navBrowse.container)
+        nav.addView(navSettings.container)
+        return nav
+    }
+
+    private fun buildNavItem(iconRes: Int, label: String, onClick: () -> Unit): NavItem {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            setPadding(0, 0, 0, ui.dp(7))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { onClick() }
+        }
+        val indicator = View(this).apply {
+            background = ui.box(Palette.BRAND_400, 2f, 0f)
+            layoutParams = LinearLayout.LayoutParams(ui.dp(20), ui.dp(2.5f))
+            alpha = 0f
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(iconRes)
+            setColorFilter(Palette.INK_300)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = LinearLayout.LayoutParams(ui.dp(20), ui.dp(20)).apply { topMargin = ui.dp(9) }
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val text = ui.text(label.uppercase(), 8.5f, ui.monoMedium, Palette.INK_300, 0.08f).apply {
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(4) }
+        }
+        container.addView(indicator)
+        container.addView(icon)
+        container.addView(text)
+        container.contentDescription = label
+        return NavItem(container, indicator, icon, text)
+    }
+
+    private fun updateNavItem(item: NavItem, active: Boolean) {
+        item.indicator.alpha = if (active) 1f else 0f
+        val color = if (active) Palette.BRAND_400 else Palette.INK_300
+        item.icon.setColorFilter(color)
+        item.label.setTextColor(color)
+        item.label.setTypeface(if (active) ui.monoSemibold else ui.monoMedium)
+    }
+
+    private fun updateNav() {
+        updateNavItem(navList, page == "list")
+        updateNavItem(navStatus, page == "status")
+    }
+
+    private fun showPage(next: String) {
+        page = next
+        listScroll.visibility = if (next == "list") View.VISIBLE else View.GONE
+        statusScroll.visibility = if (next == "status") View.VISIBLE else View.GONE
+        updateNav()
+        if (next == "status") renderStatus()
+    }
+
+    // ------------------------------------------------------------------
+    // Data
+    // ------------------------------------------------------------------
+
+    private fun refresh() {
+        val paired = app.prefs.isPaired
+        val cache = app.store.libraryCache()
+        allEntries = cache?.entries ?: JSONArray()
+
+        val sig = "$paired|${allEntries.length()}|${allEntries.toString().hashCode()}"
+        val dataChanged = sig != lastContentSig
+        lastContentSig = sig
+
+        countStamp.text = "${allEntries.length()} ${if (allEntries.length() == 1) "title" else "titles"}".uppercase()
+
+        val queued = app.store.countOutbox()
+        val error = app.prefs.lastError
+        syncTopButton.setColorFilter(if (queued > 0 || error.isNotBlank()) Palette.BRAND_600 else Palette.INK)
+
+        if (!paired) {
+            syncLine.text = "Not paired yet — pair with your desktop to start syncing."
+            syncLine.setTextColor(Palette.INK_600)
+        } else {
+            val parts = ArrayList<String>()
+            if (cache != null && cache.updatedAt > 0) {
+                parts.add("Last synced " + relativeTime(cache.updatedAt))
+            } else {
+                parts.add("Paired with desktop")
+            }
+            if (queued > 0) parts.add("$queued queued")
+            if (error.isNotBlank()) parts.add(error)
+            syncLine.text = parts.joinToString("  ·  ")
+            syncLine.setTextColor(if (error.isNotBlank()) Palette.AMBER_DARK else Palette.INK_500)
+        }
+
+        if (dataChanged) {
+            updateSegments()
+            updateActionRow(paired)
+            renderListRows()
+            renderStatus()
+        }
+    }
+
+    private fun updateActionRow(paired: Boolean) {
+        actionRow.removeAllViews()
+        val button = if (paired) {
+            ui.button("Add title", Ui.ButtonKind.PRIMARY, R.drawable.ic_add, heightDp = 40, textSize = 12.5f) {
+                showAddDialog()
+            }
+        } else {
+            ui.button("Pair with desktop", Ui.ButtonKind.PRIMARY, R.drawable.ic_link, heightDp = 40, textSize = 12.5f) {
+                showPairDialog(app.prefs.serverUrl)
+            }
+        }
+        button.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ui.dp(42),
+        )
+        actionRow.addView(button)
+    }
+
+    private fun updateSegments() {
+        var anime = 0
+        var manga = 0
+        for (i in 0 until allEntries.length()) {
+            when (allEntries.optJSONObject(i)?.optString("media_type")) {
+                "ANIME" -> anime++
+                "MANGA" -> manga++
+            }
+        }
+        segmentsRow.removeAllViews()
+        val seg = ui.segmentedContainer()
+        val tabs = listOf(
+            Triple("ALL", "All", allEntries.length()),
+            Triple("ANIME", "Anime", anime),
+            Triple("MANGA", "Manga", manga),
+        )
+        tabs.forEachIndexed { index, (value, label, count) ->
+            val button = ui.segmentedButton(label, count, filter == value)
+            button.setOnClickListener { setFilter(value) }
+            if (index < tabs.size - 1) {
+                (button.layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(2)
+            }
+            seg.addView(button)
+        }
+        segmentsRow.addView(seg)
     }
 
     private fun setFilter(value: String) {
         filter = value
-        styleFilterChip(filterAll, value == "ALL")
-        styleFilterChip(filterAnime, value == "ANIME")
-        styleFilterChip(filterManga, value == "MANGA")
-        applyFilter()
+        updateSegments()
+        renderListRows()
     }
 
-    private fun refresh() {
-        val paired = app.prefs.isPaired
-        pairButton.visibility = if (paired) View.GONE else View.VISIBLE
-        syncButton.visibility = if (paired) View.VISIBLE else View.GONE
-        addButton.visibility = if (paired) View.VISIBLE else View.GONE
-        val cache = app.store.libraryCache()
-        allEntries = cache?.entries ?: JSONArray()
-        applyFilter()
-        if (!paired) {
-            statusText.text = "Not paired yet. Start the desktop app, open Settings -> Phone tracking, then pair with a one-time code."
-            return
-        }
-        val parts = ArrayList<String>()
-        if (cache != null && cache.updatedAt > 0) {
-            parts.add("Last synced " + relativeTime(cache.updatedAt))
-        } else {
-            parts.add("Paired with desktop")
-        }
-        val queued = app.store.countOutbox()
-        if (queued > 0) parts.add("$queued queued")
-        val error = app.prefs.lastError
-        if (error.isNotBlank()) parts.add(error)
-        statusText.text = parts.joinToString("  •  ")
-        statusText.setTextColor(if (error.isNotBlank()) color(R.color.amber) else color(R.color.ink_muted))
+    private fun clearSearch() {
+        queryText = ""
+        query = ""
+        searchField.edit.setText("")
     }
 
-    private fun applyFilter() {
-        val filtered = JSONArray()
+    private fun filteredEntries(): ArrayList<JSONObject> {
+        val out = ArrayList<JSONObject>()
         for (i in 0 until allEntries.length()) {
             val item = allEntries.optJSONObject(i) ?: continue
-            if (filter == "ALL" || item.optString("media_type") == filter) filtered.put(item)
-        }
-        adapter.setItems(filtered)
-        val paired = app.prefs.isPaired
-        if (paired && filtered.length() == 0) {
-            emptyTitle.text = if (allEntries.length() == 0) "Your list is empty" else "Nothing in this filter"
-            emptyBody.text = if (allEntries.length() == 0) {
-                "Add a title from the desktop app, or tap + Add title to open AnimePahe or WeebCentral and link a new series."
-            } else {
-                "Try the All filter or add another title."
+            if (filter != "ALL" && item.optString("media_type") != filter) continue
+            if (query.isNotEmpty()) {
+                val haystack = (item.optString("title") + " " + item.optString("season_title")).lowercase()
+                if (!haystack.contains(query)) continue
             }
-            emptyView.visibility = View.VISIBLE
-        } else if (!paired) {
-            emptyTitle.text = "Track on your phone, sync later"
-            emptyBody.text = "Pair this app with your desktop once. Pages you watch or read are saved on the phone even while the desktop app is closed, and sync automatically when it opens again."
-            emptyView.visibility = View.VISIBLE
-        } else {
-            emptyView.visibility = View.GONE
+            out.add(item)
         }
+        return out
+    }
+
+    private fun isActiveEntry(item: JSONObject): Boolean {
+        if (item.optString("status") == "FINISHED" && item.optBoolean("user_completed", false)) return false
+        val progress = item.optInt("progress", 0)
+        if (item.has("total_units") && !item.isNull("total_units")) {
+            val total = item.optInt("total_units", 0)
+            if (progress < total) return true
+        }
+        if (item.has("latest_aired_unit") && !item.isNull("latest_aired_unit")) {
+            val latest = item.optInt("latest_aired_unit", 0)
+            if (progress < latest) return true
+        }
+        return item.optString("status") != "FINISHED"
+    }
+
+    private fun activeEntries(): ArrayList<JSONObject> {
+        val out = ArrayList<JSONObject>()
+        for (i in 0 until allEntries.length()) {
+            val item = allEntries.optJSONObject(i) ?: continue
+            if (isActiveEntry(item)) out.add(item)
+        }
+        return out
+    }
+
+    private fun behindFor(item: JSONObject): Int {
+        val latest = item.optInt("latest_aired_unit", 0)
+        if (latest <= 0) return 0
+        return maxOf(0, latest - item.optInt("progress", 0))
+    }
+
+    // ------------------------------------------------------------------
+    // My List rows
+    // ------------------------------------------------------------------
+
+    private fun renderListRows() {
+        listRows.removeAllViews()
+        val paired = app.prefs.isPaired
+        if (!paired) {
+            listRows.addView(pairingEmptyPanel())
+            return
+        }
+        if (allEntries.length() == 0) {
+            listRows.addView(ui.emptyPanel(
+                sealColor = Palette.BRAND_500,
+                sealIconRes = R.drawable.ic_list,
+                titleText = "Your ranking starts here",
+                bodyText = "Add a title from the desktop app, or search AnimePahe or WeebCentral from the phone and tap Add to my list in the page overlay. Your next episode or chapter will appear here.",
+                actions = listOf(
+                    ui.button("Add title", Ui.ButtonKind.PRIMARY, R.drawable.ic_add, heightDp = 40, textSize = 12.5f) {
+                        showAddDialog()
+                    },
+                    ui.button("Open browser", Ui.ButtonKind.GHOST, R.drawable.ic_globe, heightDp = 40, textSize = 12.5f) {
+                        openBrowser("https://animepahe.pw/")
+                    },
+                ),
+            ))
+            return
+        }
+        val filtered = filteredEntries()
+        if (filtered.isEmpty()) {
+            listRows.addView(buildNoMatchesPanel())
+            return
+        }
+        filtered.forEachIndexed { index, item ->
+            listRows.addView(buildEntryCard(item, index + 1))
+        }
+    }
+
+    private fun pairingEmptyPanel(): LinearLayout {
+        return ui.emptyPanel(
+            sealColor = Palette.BRAND_500,
+            sealIconRes = R.drawable.ic_link,
+            titleText = "Track on your phone, sync later",
+            bodyText = "Pair this app with your desktop once. Pages you watch or read are saved on the phone even while the desktop app is closed, and sync automatically when it opens again.",
+            actions = listOf(
+                ui.button("Pair with desktop", Ui.ButtonKind.PRIMARY, R.drawable.ic_link, heightDp = 40, textSize = 12.5f) {
+                    showPairDialog(app.prefs.serverUrl)
+                },
+                ui.button("Open browser", Ui.ButtonKind.GHOST, R.drawable.ic_globe, heightDp = 40, textSize = 12.5f) {
+                    openBrowser("https://animepahe.pw/")
+                },
+            ),
+        )
+    }
+
+    private fun buildNoMatchesPanel(): LinearLayout {
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = ui.box(
+                fill = Palette.PAPER_50,
+                radiusDp = 16f,
+                strokeDp = 1.5f,
+                strokeColor = Palette.alpha(Palette.INK, 0.25f),
+                dashed = true,
+            )
+            setPadding(ui.dp(18), ui.dp(28), ui.dp(18), ui.dp(28))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            )
+        }
+        val message = if (queryText.isNotEmpty()) {
+            "No titles match “$queryText”" + if (filter != "ALL") " in ${filter.lowercase()} titles." else "."
+        } else {
+            "No ${filter.lowercase()} titles in your list yet."
+        }
+        panel.addView(ui.body(message, 13f, Palette.INK_700).apply {
+            gravity = Gravity.CENTER
+        })
+        val action = if (filter != "ALL") {
+            ui.button("Show all ${allEntries.length()} titles", Ui.ButtonKind.GHOST, R.drawable.ic_list, heightDp = 36, textSize = 12f) {
+                clearSearch()
+                setFilter("ALL")
+            }
+        } else {
+            ui.button("Clear search", Ui.ButtonKind.GHOST, R.drawable.ic_close, heightDp = 36, textSize = 12f) {
+                clearSearch()
+            }
+        }
+        action.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ui.dp(38),
+        ).apply { topMargin = ui.dp(14) }
+        panel.addView(action)
+        return panel
+    }
+
+    private fun buildEntryCard(item: JSONObject, rank: Int): LinearLayout {
+        val mediaType = item.optString("media_type", "ANIME")
+        val isAnime = mediaType != "MANGA"
+        val linked = item.optBoolean("linked", false)
+        val caughtUp = item.optBoolean("caught_up", false)
+        val sourceLabel = item.optString("source_label", if (isAnime) "AnimePahe" else "WeebCentral")
+        val accent = when {
+            caughtUp -> Palette.EMERALD
+            linked -> Palette.BRAND_500
+            else -> Palette.INK_300
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.pressable(
+                ui.box(
+                    fill = Palette.PAPER_50,
+                    radiusDp = 14f,
+                    strokeDp = 1.5f,
+                    strokeColor = Palette.alpha(Palette.INK, 0.2f),
+                    shadowDp = 3f,
+                    shadowColor = Palette.alpha(Palette.INK, 0.12f),
+                    accentColor = accent,
+                    accentWidthDp = 4f,
+                ),
+                Palette.alpha(Palette.INK, 0.08f),
+            )
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(15), ui.dp(15))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = ui.dp(10) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openEntry(item) }
+        }
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val rankView = ui.text("#$rank", 18f, ui.display, Palette.INK_400, -0.02f).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            minWidth = ui.dp(24)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginEnd = ui.dp(7)
+                topMargin = ui.dp(2)
+            }
+        }
+        top.addView(rankView)
+
+        val coverFrame = ui.coverFrame(mediaType, 48, 68)
+        (coverFrame.layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(11)
+        top.addView(coverFrame)
+        CoverLoader.load(coverFrame.tag as ImageView, item.optString("cover_url", ""))
+
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val title = ui.text(
+            item.optString("title", "Untitled"),
+            15f,
+            ui.sansSemibold,
+            Palette.INK,
+            null,
+            1.2f,
+        ).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        details.addView(title)
+
+        val chips = FlowLayout(this).apply {
+            hSpacing = ui.dp(5)
+            vSpacing = ui.dp(5)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(7) }
+        }
+        chips.addView(ui.mediaChip(mediaType))
+        ui.statusChip(item.optString("status", ""))?.let { chips.addView(it) }
+        chips.addView(ui.progressChip(item.optString("progress_label", "0").ifBlank { "0" }))
+        val season = item.optString("season_title", "")
+        if (season.isNotBlank()) {
+            chips.addView(ui.chip(
+                season,
+                fill = Palette.BRAND_50,
+                fg = Palette.BRAND_800,
+                border = Palette.alpha(Palette.BRAND_600, 0.32f),
+            ))
+        }
+        details.addView(chips)
+        top.addView(details)
+        card.addView(top)
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(10) }
+        }
+        val nextLabel = item.optString("next_label", "")
+        val statusLabel = when {
+            caughtUp -> "All caught up"
+            linked -> "Next: $nextLabel"
+            else -> "Not linked yet"
+        }
+        val statusTv = ui.text(
+            statusLabel,
+            11.5f,
+            if (caughtUp || linked) ui.sansSemibold else ui.sansMedium,
+            when {
+                caughtUp -> Palette.EMERALD_DEEP
+                linked -> Palette.INK_700
+                else -> Palette.INK_500
+            },
+            null,
+            1.2f,
+        ).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            val iconRes = when {
+                caughtUp -> R.drawable.ic_check
+                linked -> if (isAnime) R.drawable.ic_play else R.drawable.ic_book
+                else -> R.drawable.ic_link
+            }
+            val iconTint = when {
+                caughtUp -> Palette.EMERALD
+                linked -> Palette.BRAND_600
+                else -> Palette.INK_400
+            }
+            setCompoundDrawables(ui.icon(iconRes, iconTint, 12), null, null, null)
+            compoundDrawablePadding = ui.dp(5)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = ui.dp(8)
+            }
+        }
+        actionRow.addView(statusTv)
+
+        val actionButton = when {
+            caughtUp -> ui.button(
+                "Browse site",
+                Ui.ButtonKind.GHOST,
+                R.drawable.ic_globe,
+                heightDp = 38,
+                textSize = 12f,
+                horizontalPadDp = 12,
+            ) { openEntry(item) }
+            linked -> ui.button(
+                unitActionLabel(item),
+                Ui.ButtonKind.PRIMARY,
+                if (isAnime) R.drawable.ic_play else R.drawable.ic_book,
+                heightDp = 38,
+                textSize = 12f,
+                horizontalPadDp = 12,
+            ) { openEntry(item) }
+            else -> ui.button(
+                "Find on $sourceLabel",
+                Ui.ButtonKind.INK,
+                R.drawable.ic_search,
+                heightDp = 38,
+                textSize = 12f,
+                horizontalPadDp = 12,
+            ) { openEntry(item) }
+        }
+        actionButton.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ui.dp(40),
+        )
+        actionRow.addView(actionButton)
+        card.addView(actionRow)
+        return card
+    }
+
+    // ------------------------------------------------------------------
+    // Status rows
+    // ------------------------------------------------------------------
+
+    private fun renderStatus() {
+        statusRows.removeAllViews()
+        statusSummary.removeAllViews()
+        val paired = app.prefs.isPaired
+        if (!paired) {
+            statusCountStamp.text = "0 IN PROGRESS"
+            statusRows.addView(pairingEmptyPanel())
+            return
+        }
+        val active = activeEntries()
+        statusCountStamp.text = "${active.size} ${if (active.size == 1) "title" else "titles"} in progress".uppercase()
+
+        val behindCount = active.count { behindFor(it) > 0 }
+        val releasingCount = active.count { it.optString("status") == "RELEASING" }
+        if (behindCount > 0 || releasingCount > 0) {
+            val flow = FlowLayout(this).apply {
+                hSpacing = ui.dp(6)
+                vSpacing = ui.dp(6)
+            }
+            if (behindCount > 0) {
+                flow.addView(ui.chip(
+                    "$behindCount behind",
+                    fill = Palette.blend(Palette.AMBER, Palette.PAPER_50, 0.16f),
+                    fg = Palette.AMBER_DEEP,
+                    border = Palette.alpha(Palette.AMBER_DARK, 0.32f),
+                    iconRes = R.drawable.ic_calendar,
+                ))
+            }
+            if (releasingCount > 0) {
+                flow.addView(ui.chip(
+                    "$releasingCount releasing",
+                    fill = Palette.blend(Palette.SKY, Palette.PAPER_50, 0.12f),
+                    fg = Palette.SKY_DARK,
+                    border = Palette.alpha(Palette.SKY_DARK, 0.28f),
+                    iconRes = R.drawable.ic_activity,
+                ))
+            }
+            statusSummary.addView(flow)
+        }
+
+        if (active.isEmpty()) {
+            statusRows.addView(ui.emptyPanel(
+                sealColor = Palette.EMERALD,
+                sealIconRes = R.drawable.ic_check,
+                titleText = "Nothing in progress",
+                bodyText = "Titles you are watching or reading show up here until you finish them. Add or link a title to start tracking from your phone.",
+                actions = listOf(
+                    ui.button("View My List", Ui.ButtonKind.GHOST, R.drawable.ic_list, heightDp = 40, textSize = 12.5f) {
+                        showPage("list")
+                    },
+                    ui.button("Browse sites", Ui.ButtonKind.PRIMARY, R.drawable.ic_globe, heightDp = 40, textSize = 12.5f) {
+                        openBrowser("https://animepahe.pw/")
+                    },
+                ),
+            ))
+            return
+        }
+        active.forEach { item ->
+            statusRows.addView(buildStatusCard(item))
+        }
+    }
+
+    private fun buildStatusCard(item: JSONObject): LinearLayout {
+        val mediaType = item.optString("media_type", "ANIME")
+        val isAnime = mediaType != "MANGA"
+        val behind = behindFor(item)
+        val completed = item.optBoolean("user_completed", false)
+        val progress = item.optInt("progress", 0)
+        val totalUnits = if (item.has("total_units") && !item.isNull("total_units")) {
+            item.optInt("total_units", 0).takeIf { it > 0 }
+        } else {
+            null
+        }
+        val latest = item.optInt("latest_aired_unit", 0).takeIf { it > 0 }
+        val totalForBar = totalUnits ?: latest
+        val fraction = if (totalForBar != null && totalForBar > 0) {
+            (progress.toFloat() / totalForBar.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val accent = when {
+            behind > 0 -> Palette.AMBER
+            completed -> Palette.EMERALD
+            else -> Palette.BRAND_500
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ui.pressable(
+                ui.box(
+                    fill = Palette.PAPER_50,
+                    radiusDp = 14f,
+                    strokeDp = 1.5f,
+                    strokeColor = Palette.alpha(Palette.INK, 0.2f),
+                    shadowDp = 3f,
+                    shadowColor = Palette.alpha(Palette.INK, 0.12f),
+                    accentColor = accent,
+                    accentWidthDp = 4f,
+                ),
+                Palette.alpha(Palette.INK, 0.08f),
+            )
+            setPadding(ui.dp(16), ui.dp(12), ui.dp(15), ui.dp(15))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = ui.dp(10) }
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openEntry(item) }
+        }
+
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+        }
+        val coverFrame = ui.coverFrame(mediaType, 46, 65)
+        (coverFrame.layoutParams as LinearLayout.LayoutParams).marginEnd = ui.dp(11)
+        top.addView(coverFrame)
+        CoverLoader.load(coverFrame.tag as ImageView, item.optString("cover_url", ""))
+
+        val details = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        details.addView(ui.cardTitle(item.optString("title", "Untitled"), 15.5f).apply {
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+
+        val chips = FlowLayout(this).apply {
+            hSpacing = ui.dp(5)
+            vSpacing = ui.dp(5)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(7) }
+        }
+        chips.addView(ui.mediaChip(mediaType))
+        ui.statusChip(item.optString("status", ""))?.let { chips.addView(it) }
+        if (behind > 0) {
+            val unitWord = when {
+                isAnime && behind == 1 -> "episode"
+                isAnime -> "episodes"
+                behind == 1 -> "chapter"
+                else -> "chapters"
+            }
+            chips.addView(ui.chip(
+                "Behind by $behind $unitWord",
+                fill = Palette.blend(Palette.AMBER, Palette.PAPER_50, 0.16f),
+                fg = Palette.AMBER_DEEP,
+                border = Palette.alpha(Palette.AMBER_DARK, 0.32f),
+                iconRes = R.drawable.ic_calendar,
+            ))
+        }
+        if (completed) {
+            chips.addView(ui.chip(
+                "You completed it",
+                fill = Palette.blend(Palette.EMERALD, Palette.PAPER_50, 0.1f),
+                fg = Palette.EMERALD_DEEP,
+                border = Palette.alpha(Palette.EMERALD_DARK, 0.3f),
+                iconRes = R.drawable.ic_check,
+            ))
+        }
+        val season = item.optString("season_title", "")
+        if (season.isNotBlank()) {
+            chips.addView(ui.chip(
+                season,
+                fill = Palette.BRAND_50,
+                fg = Palette.BRAND_800,
+                border = Palette.alpha(Palette.BRAND_600, 0.32f),
+            ))
+        }
+        details.addView(chips)
+
+        val progressRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(8) }
+        }
+        progressRow.addView(ui.text(
+            item.optString("progress_label", "0").ifBlank { "0" },
+            12.5f,
+            ui.sansBold,
+            Palette.INK_800,
+        ))
+        if (totalUnits != null) {
+            val unitsWord = if (isAnime) "episodes" else "chapters"
+            progressRow.addView(ui.text(
+                "· $totalUnits $unitsWord total",
+                11.5f,
+                ui.sans,
+                Palette.INK_500,
+            ).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                ).apply { marginStart = ui.dp(6) }
+            })
+        }
+        details.addView(progressRow)
+
+        if (fraction > 0f) {
+            val line = ProgressLineView(this).apply {
+                barColor = if (behind > 0) Palette.AMBER else Palette.BRAND_500
+                this.fraction = fraction
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ui.dp(6),
+                ).apply { topMargin = ui.dp(8) }
+            }
+            details.addView(line)
+        }
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = ui.dp(11) }
+        }
+        val actionButton = ui.button(
+            unitActionLabel(item),
+            Ui.ButtonKind.PRIMARY,
+            if (isAnime) R.drawable.ic_play else R.drawable.ic_book,
+            heightDp = 38,
+            textSize = 12f,
+            horizontalPadDp = 12,
+        ) { openEntry(item) }
+        actionButton.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ui.dp(40),
+        )
+        actionRow.addView(actionButton)
+        actionRow.addView(View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        val sourceLabel = item.optString("source_label", if (isAnime) "AnimePahe" else "WeebCentral")
+        actionRow.addView(ui.mono("via $sourceLabel", 9.5f, Palette.INK_400))
+        details.addView(actionRow)
+
+        top.addView(details)
+        card.addView(top)
+        return card
+    }
+
+    // ------------------------------------------------------------------
+    // Actions
+    // ------------------------------------------------------------------
+
+    private fun shortUnit(label: String): String {
+        return label.replace("Episode ", "Ep ").replace("Chapter ", "Ch ").trim()
+    }
+
+    private fun unitActionLabel(item: JSONObject): String {
+        val isAnime = item.optString("media_type") != "MANGA"
+        val short = shortUnit(item.optString("next_label", ""))
+        val verb = if (isAnime) "Watch" else "Read"
+        return if (short.isBlank()) verb else "$verb $short"
+    }
+
+    private fun syncNowOrPair() {
+        if (!app.prefs.isPaired) {
+            showPairDialog(app.prefs.serverUrl)
+            return
+        }
+        app.sync.syncAsync(forced = true)
+        Toast.makeText(this, "Syncing with desktop...", Toast.LENGTH_SHORT).show()
+        main.postDelayed({ refresh() }, 900)
     }
 
     private fun openEntry(item: JSONObject) {
@@ -276,310 +1132,6 @@ class MainActivity : Activity() {
         startActivity(Intent(this, BrowserActivity::class.java).putExtra("url", url))
     }
 
-    private fun showAddDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("Add a new title")
-            .setItems(arrayOf("Anime (AnimePahe)", "Manga (WeebCentral)")) { _, which ->
-                showAddSearchInput(which == 0)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showAddSearchInput(anime: Boolean) {
-        val input = EditText(this).apply {
-            hint = if (anime) "Anime title" else "Manga title"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-            setSingleLine(true)
-        }
-        val wrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(8), dp(22), 0)
-            addView(input)
-            addView(TextView(this@MainActivity).apply {
-                text = "Search the site, open the matching series, then tap Add to my list in the Anime Tracker overlay."
-                textSize = 12.5f
-                setTextColor(color(R.color.ink_muted))
-                setPadding(0, dp(8), 0, 0)
-            })
-        }
-        AlertDialog.Builder(this)
-            .setTitle(if (anime) "Find anime" else "Find manga")
-            .setView(wrap)
-            .setPositiveButton("Open search") { _, _ ->
-                val query = input.text.toString().trim()
-                if (query.isBlank()) return@setPositiveButton
-                val encoded = Uri.encode(query)
-                val url = if (anime) {
-                    "https://animepahe.pw/?at_query=$encoded"
-                } else {
-                    "https://weebcentral.com/search?text=$encoded"
-                }
-                openBrowser(url)
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun showPairDialog(prefillUrl: String) {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(8), dp(22), 0)
-        }
-        val info = TextView(this).apply {
-            text = "In the desktop app open Settings -> Phone tracking, turn it on, then Generate pairing code. Use the http:// address shown there (same Wi-Fi or Tailscale)."
-            textSize = 13f
-            setTextColor(color(R.color.ink_muted))
-            setPadding(0, 0, 0, dp(10))
-        }
-        val urlInput = EditText(this).apply {
-            hint = "http://192.168.1.20:8765"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(prefillUrl.ifBlank { "http://" })
-            setSingleLine(true)
-        }
-        val codeInput = EditText(this).apply {
-            hint = "6-digit pairing code"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
-            setSingleLine(true)
-        }
-        val nameInput = EditText(this).apply {
-            hint = "Device name"
-            inputType = InputType.TYPE_CLASS_TEXT
-            setText(android.os.Build.MODEL?.takeIf { it.isNotBlank() }?.let { "$it phone" } ?: "Android phone")
-            setSingleLine(true)
-        }
-        val status = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(color(R.color.amber))
-            setPadding(0, dp(8), 0, 0)
-        }
-        container.addView(info)
-        container.addView(urlInput)
-        container.addView(codeInput)
-        container.addView(nameInput)
-        container.addView(status)
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("Pair with desktop")
-            .setView(ScrollView(this).apply { addView(container) })
-            .setPositiveButton("Pair", null)
-            .setNegativeButton("Cancel", null)
-            .create()
-        dialog.setOnShowListener {
-            val positive = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-            positive.setOnClickListener {
-                val serverUrl = Prefs.cleanServerUrl(urlInput.text.toString())
-                val code = codeInput.text.toString().trim()
-                val name = nameInput.text.toString().trim().ifBlank { "Android phone" }
-                if (serverUrl.isBlank() || serverUrl == "http:") {
-                    status.text = "Enter the desktop server URL first."
-                    return@setOnClickListener
-                }
-                if (code.isBlank()) {
-                    status.text = "Enter the pairing code from the desktop app."
-                    return@setOnClickListener
-                }
-                positive.isEnabled = false
-                status.setTextColor(color(R.color.ink_muted))
-                status.text = "Pairing..."
-                Thread {
-                    val result = app.api.pair(serverUrl, code, name)
-                    runOnUiThread {
-                        val json = result.json
-                        val token = json?.optString("token", "").orEmpty()
-                        if (result.ok && token.isNotBlank()) {
-                            app.prefs.serverUrl = serverUrl
-                            app.prefs.token = token
-                            app.prefs.deviceId = json?.optString("device_id", "").orEmpty()
-                            app.prefs.deviceName = json?.optString("device_name", name).orEmpty().ifBlank { name }
-                            app.prefs.pairedAt = json?.optString("created_at", "").orEmpty()
-                            app.prefs.lastError = ""
-                            app.sync.onPaired()
-                            dialog.dismiss()
-                            Toast.makeText(this, "Paired with desktop", Toast.LENGTH_SHORT).show()
-                            app.sync.syncAsync(forced = true)
-                            refresh()
-                        } else {
-                            positive.isEnabled = true
-                            status.setTextColor(color(R.color.amber))
-                            status.text = result.error.ifBlank { "Could not pair with the desktop app." }
-                        }
-                    }
-                }.start()
-            }
-        }
-        dialog.show()
-    }
-
-    private fun showSettingsDialog() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(8), dp(22), 0)
-        }
-        val urlInput = EditText(this).apply {
-            hint = "http://192.168.1.20:8765"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(app.prefs.serverUrl)
-            setSingleLine(true)
-        }
-        val status = TextView(this).apply {
-            textSize = 12.5f
-            setTextColor(color(R.color.ink_muted))
-            setPadding(0, dp(8), 0, dp(10))
-            text = if (app.prefs.isPaired) {
-                "Paired as ${app.prefs.deviceName.ifBlank { "Android phone" }}. You can change the server address without pairing again."
-            } else {
-                "Not paired yet."
-            }
-        }
-        val saveButton = pillButton("Save server address", filled = true)
-        val testButton = pillButton("Test connection", filled = false)
-        val pairButton = pillButton("Pair new code", filled = true)
-        val unpairButton = pillButton("Unpair this device", filled = false)
-        saveButton.setOnClickListener {
-            val cleaned = Prefs.cleanServerUrl(urlInput.text.toString())
-            if (cleaned.isBlank() || cleaned == "http:") {
-                status.text = "Enter a valid server URL."
-                return@setOnClickListener
-            }
-            app.prefs.serverUrl = cleaned
-            urlInput.setText(cleaned)
-            status.text = "Saved. Testing connection..."
-            Thread {
-                val result = app.api.health(cleaned)
-                runOnUiThread {
-                    if (result.ok) {
-                        status.setTextColor(color(R.color.emerald))
-                        status.text = "Desktop answered (v${result.json?.optString("version", "?")})."
-                        app.sync.syncAsync(forced = true)
-                    } else {
-                        status.setTextColor(color(R.color.amber))
-                        status.text = result.error.ifBlank { "Desktop not reachable right now. It will retry when the desktop app is open." }
-                    }
-                }
-            }.start()
-        }
-        testButton.setOnClickListener {
-            val cleaned = Prefs.cleanServerUrl(urlInput.text.toString())
-            if (cleaned.isBlank() || cleaned == "http:") {
-                status.text = "Enter a valid server URL first."
-                return@setOnClickListener
-            }
-            app.prefs.serverUrl = cleaned
-            status.setTextColor(color(R.color.ink_muted))
-            status.text = "Testing..."
-            Thread {
-                val health = app.api.health(cleaned)
-                var authOk = false
-                var detail = health.error
-                if (health.ok && app.prefs.isPaired) {
-                    val statusRes = app.api.status(cleaned, app.prefs.token)
-                    authOk = statusRes.ok
-                    if (!statusRes.ok) detail = statusRes.error
-                }
-                runOnUiThread {
-                    if (!health.ok) {
-                        status.setTextColor(color(R.color.amber))
-                        status.text = detail.ifBlank { "Could not reach the desktop app." }
-                    } else if (app.prefs.isPaired && !authOk) {
-                        status.setTextColor(color(R.color.amber))
-                        status.text = detail.ifBlank { "Desktop reachable, but the pairing was revoked. Pair a new code." }
-                    } else {
-                        status.setTextColor(color(R.color.emerald))
-                        status.text = "Connected to desktop app v${health.json?.optString("version", "?")}."
-                    }
-                }
-            }.start()
-        }
-        pairButton.setOnClickListener {
-            val current = Prefs.cleanServerUrl(urlInput.text.toString())
-            if (current.isNotBlank()) app.prefs.serverUrl = current
-            showPairDialog(current)
-        }
-        unpairButton.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Unpair this device?")
-                .setMessage("Queued page activity on this phone will be removed and this phone will stop syncing with the desktop app.")
-                .setPositiveButton("Unpair") { _, _ ->
-                    prefsClearAndRefresh()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-        listOf(urlInput, saveButton, testButton, pairButton, unpairButton, status).forEach { container.addView(it) }
-        AlertDialog.Builder(this)
-            .setTitle("Settings")
-            .setView(ScrollView(this).apply { addView(container) })
-            .setNegativeButton("Close", null)
-            .show()
-    }
-
-    private fun prefsClearAndRefresh() {
-        app.prefs.clearPairing(keepServer = true)
-        app.sync.clearLocalState()
-        refresh()
-    }
-
-    private fun pillButton(label: String, filled: Boolean): Button {
-        return Button(this).apply {
-            text = label
-            isAllCaps = false
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            minHeight = 0
-            minimumHeight = 0
-            setPadding(dp(14), dp(9), dp(14), dp(9))
-            if (filled) {
-                setTextColor(Color.WHITE)
-                background = rounded(color(R.color.ink), dp(12).toFloat(), 0, 0)
-            } else {
-                setTextColor(color(R.color.ink))
-                background = rounded(color(R.color.paper), dp(12).toFloat(), dp(2), color(R.color.line))
-            }
-            stateListAnimator = null
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
-        }
-    }
-
-    private fun filterChip(label: String): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 13f
-            setTypeface(typeface, Typeface.BOLD)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(8) }
-            styleFilterChip(this, label == "All")
-        }
-    }
-
-    private fun styleFilterChip(chip: TextView, selected: Boolean) {
-        chip.setTextColor(if (selected) Color.WHITE else color(R.color.ink))
-        chip.background = if (selected) {
-            rounded(color(R.color.violet), dp(20).toFloat(), 0, 0)
-        } else {
-            rounded(color(R.color.paper_soft), dp(20).toFloat(), dp(1), color(R.color.line))
-        }
-    }
-
-    private fun rounded(fill: Int, radiusPx: Float, strokeDp: Int, strokeColor: Int): GradientDrawable {
-        return GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(fill)
-            cornerRadius = radiusPx
-            if (strokeDp > 0) setStroke(dp(strokeDp), strokeColor)
-        }
-    }
-
-    private fun color(res: Int): Int = resources.getColor(res, theme)
-
-    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
-
     private fun relativeTime(at: Long): String {
         val diff = System.currentTimeMillis() - at
         return when {
@@ -590,138 +1142,352 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun parseIso(value: String): String = value
+    private fun defaultDeviceName(): String {
+        return android.os.Build.MODEL?.takeIf { it.isNotBlank() }?.let { "$it phone" } ?: "Android phone"
+    }
 
-    inner class LibraryAdapter(private val context: Context) : BaseAdapter() {
-        private val items = ArrayList<JSONObject>()
+    // ------------------------------------------------------------------
+    // Sheets
+    // ------------------------------------------------------------------
 
-        fun setItems(array: JSONArray) {
-            items.clear()
-            for (i in 0 until array.length()) {
-                array.optJSONObject(i)?.let { items.add(it) }
-            }
-            notifyDataSetChanged()
+    private fun addLabeledField(sheet: SheetDialog, label: String, input: EditText, spacerAfterDp: Int = 12) {
+        sheet.add(ui.fieldLabel(label))
+        sheet.add(input)
+        if (spacerAfterDp > 0) sheet.addSpacer(spacerAfterDp)
+    }
+
+    private fun addSheetStatus(sheet: SheetDialog): TextView {
+        val tv = ui.body("", 12f, Palette.INK_500).apply { visibility = View.GONE }
+        tv.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = ui.dp(12) }
+        sheet.add(tv)
+        return tv
+    }
+
+    private fun setSheetStatus(tv: TextView, message: String, color: Int) {
+        tv.visibility = View.VISIBLE
+        tv.setTextColor(color)
+        tv.text = message
+    }
+
+    private fun stackSheetButton(sheet: SheetDialog, button: TextView, topMarginDp: Int = 8) {
+        button.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ui.dp(42),
+        ).apply { topMargin = ui.dp(topMarginDp) }
+        sheet.add(button)
+    }
+
+    private fun showAddDialog() {
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "NEW ENTRY",
+            "Add a new title",
+            "Search the site, open the matching series, then tap Add to my list in the Anime Tracker overlay.",
+        )
+        val anime = ui.optionRow(
+            R.drawable.ic_play,
+            "Anime",
+            "Search AnimePahe and link from the series page",
+        ) {
+            sheet.dismiss()
+            showAddSearchInput(true)
         }
+        val manga = ui.optionRow(
+            R.drawable.ic_book,
+            "Manga",
+            "Search WeebCentral and link from the series page",
+            iconTint = Palette.INDIGO_DEEP,
+        ) {
+            sheet.dismiss()
+            showAddSearchInput(false)
+        }
+        sheet.add(anime)
+        sheet.addSpacer(8)
+        sheet.add(manga)
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 38, textSize = 12f) {
+            sheet.dismiss()
+        }
+        sheet.addActionRow(cancel)
+        sheet.show()
+    }
 
-        fun itemAt(position: Int): JSONObject = items[position]
-
-        override fun getCount(): Int = items.size
-        override fun getItem(position: Int): Any = items[position]
-        override fun getItemId(position: Int): Long = items[position].optInt("id", position).toLong()
-
-        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val item = items[position]
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                background = rounded(Color.WHITE, dp(18).toFloat(), dp(1), color(R.color.line))
-                elevation = dp(1).toFloat()
-                layoutParams = android.widget.AbsListView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
+    private fun showAddSearchInput(anime: Boolean) {
+        val site = if (anime) "AnimePahe" else "WeebCentral"
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "SEARCH $site",
+            if (anime) "Find anime" else "Find manga",
+            "Search the site, open the matching series, then tap Add to my list in the Anime Tracker overlay.",
+        )
+        val input = ui.field(
+            if (anime) "Anime title" else "Manga title",
+            "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+            EditorInfo.IME_ACTION_SEARCH,
+        )
+        addLabeledField(sheet, "Title", input, spacerAfterDp = 0)
+        val status = addSheetStatus(sheet)
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+        }
+        val search = ui.button("Open search", Ui.ButtonKind.PRIMARY, R.drawable.ic_search, heightDp = 40, textSize = 12.5f) {}
+        search.setOnClickListener {
+            val q = input.text.toString().trim()
+            if (q.isBlank()) {
+                setSheetStatus(status, "Type a title to search for.", Palette.AMBER_DARK)
+                return@setOnClickListener
             }
-            val cover = ImageView(context).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                background = rounded(color(R.color.paper_soft), dp(10).toFloat(), dp(1), color(R.color.line))
-                clipToOutline = true
-                outlineProvider = object : android.view.ViewOutlineProvider() {
-                    override fun getOutline(view: View, outline: android.graphics.Outline) {
-                        outline.setRoundRect(0, 0, view.width, view.height, dp(10).toFloat())
+            val encoded = Uri.encode(q)
+            val url = if (anime) {
+                "https://animepahe.pw/?at_query=$encoded"
+            } else {
+                "https://weebcentral.com/search?text=$encoded"
+            }
+            sheet.dismiss()
+            openBrowser(url)
+        }
+        sheet.addActionRow(cancel, search)
+        sheet.show()
+    }
+
+    private fun showPairDialog(prefillUrl: String) {
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "CONNECT PHONE",
+            "Pair with desktop",
+            "In the desktop app open Settings -> Phone tracking, turn it on, then Generate pairing code. Use the http:// address shown there (same Wi-Fi or Tailscale).",
+        )
+        val urlInput = ui.field(
+            "http://192.168.1.20:8765",
+            prefillUrl.ifBlank { "http://" },
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            EditorInfo.IME_ACTION_NEXT,
+        )
+        val codeInput = ui.field(
+            "6-digit pairing code",
+            "",
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS,
+            EditorInfo.IME_ACTION_NEXT,
+        )
+        val nameInput = ui.field(
+            "Device name",
+            defaultDeviceName(),
+            InputType.TYPE_CLASS_TEXT,
+            EditorInfo.IME_ACTION_DONE,
+        )
+        addLabeledField(sheet, "Desktop server URL", urlInput)
+        addLabeledField(sheet, "Pairing code", codeInput)
+        addLabeledField(sheet, "Device name", nameInput, spacerAfterDp = 0)
+        val status = addSheetStatus(sheet)
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+        }
+        val pair = ui.button("Pair", Ui.ButtonKind.PRIMARY, R.drawable.ic_link, heightDp = 40, textSize = 12.5f) {}
+        pair.setOnClickListener {
+            val serverUrl = Prefs.cleanServerUrl(urlInput.text.toString())
+            val code = codeInput.text.toString().trim()
+            val name = nameInput.text.toString().trim().ifBlank { "Android phone" }
+            if (serverUrl.isBlank() || serverUrl == "http:") {
+                setSheetStatus(status, "Enter the desktop server URL first.", Palette.AMBER_DARK)
+                return@setOnClickListener
+            }
+            if (code.isBlank()) {
+                setSheetStatus(status, "Enter the pairing code from the desktop app.", Palette.AMBER_DARK)
+                return@setOnClickListener
+            }
+            pair.isEnabled = false
+            pair.alpha = 0.55f
+            setSheetStatus(status, "Pairing...", Palette.INK_500)
+            Thread {
+                val result = app.api.pair(serverUrl, code, name)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    val json = result.json
+                    val token = json?.optString("token", "").orEmpty()
+                    if (result.ok && token.isNotBlank()) {
+                        app.prefs.serverUrl = serverUrl
+                        app.prefs.token = token
+                        app.prefs.deviceId = json?.optString("device_id", "").orEmpty()
+                        app.prefs.deviceName = json?.optString("device_name", name).orEmpty().ifBlank { name }
+                        app.prefs.pairedAt = json?.optString("created_at", "").orEmpty()
+                        app.prefs.lastError = ""
+                        app.sync.onPaired()
+                        sheet.dismiss()
+                        Toast.makeText(this, "Paired with desktop", Toast.LENGTH_SHORT).show()
+                        app.sync.syncAsync(forced = true)
+                        refresh()
+                    } else {
+                        pair.isEnabled = true
+                        pair.alpha = 1f
+                        setSheetStatus(
+                            status,
+                            result.error.ifBlank { "Could not pair with the desktop app." },
+                            Palette.AMBER_DARK,
+                        )
                     }
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(66), dp(94)).apply { marginEnd = dp(12) }
-            }
-            CoverLoader.load(cover, item.optString("cover_url", ""))
+            }.start()
+        }
+        sheet.addActionRow(cancel, pair)
+        sheet.show()
+    }
 
-            val details = LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+    private fun showSettingsDialog() {
+        val paired = app.prefs.isPaired
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "DEVICE",
+            "Settings",
+            if (paired) {
+                "Paired as ${app.prefs.deviceName.ifBlank { "Android phone" }}. You can change the server address without pairing again."
+            } else {
+                "Not paired yet. Pair this phone with a one-time code from the desktop app."
+            },
+        )
+        val urlInput = ui.field(
+            "http://192.168.1.20:8765",
+            app.prefs.serverUrl,
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
+            EditorInfo.IME_ACTION_DONE,
+        )
+        addLabeledField(sheet, "Desktop server URL", urlInput, spacerAfterDp = 0)
+        val status = addSheetStatus(sheet)
+        if (paired) {
+            setSheetStatus(
+                status,
+                "Device token stored on this phone. Queued page activity syncs when the desktop app opens.",
+                Palette.INK_500,
+            )
+        } else {
+            setSheetStatus(status, "No device token on this phone yet.", Palette.INK_500)
+        }
+
+        val save = ui.button("Save server address", Ui.ButtonKind.PRIMARY, R.drawable.ic_check, heightDp = 40, textSize = 12.5f) {}
+        save.setOnClickListener {
+            val cleaned = Prefs.cleanServerUrl(urlInput.text.toString())
+            if (cleaned.isBlank() || cleaned == "http:") {
+                setSheetStatus(status, "Enter a valid server URL.", Palette.AMBER_DARK)
+                return@setOnClickListener
             }
-            val title = TextView(context).apply {
-                text = item.optString("title", "Untitled")
-                textSize = 16f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(color(R.color.ink))
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }
-            val type = if (item.optString("media_type") == "ANIME") "Anime" else "Manga"
-            val season = item.optString("season_title", "")
-            val metaBits = ArrayList<String>()
-            metaBits.add(type)
-            metaBits.add(item.optString("progress_label", "0"))
-            if (season.isNotBlank()) metaBits.add(season)
-            val sourceLabel = item.optString("source_label", "")
-            val meta = TextView(context).apply {
-                text = metaBits.joinToString("  •  ")
-                textSize = 12.5f
-                setTextColor(color(R.color.ink_muted))
-                setPadding(0, dp(2), 0, dp(2))
-                maxLines = 2
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }
-            val next = TextView(context).apply {
-                val prefix = if (item.optBoolean("caught_up", false)) {
-                    "All caught up"
-                } else if (item.optBoolean("linked", false)) {
-                    "Next: " + item.optString("next_label", "")
-                } else {
-                    "Find on $sourceLabel"
+            app.prefs.serverUrl = cleaned
+            urlInput.setText(cleaned)
+            setSheetStatus(status, "Saved. Testing connection...", Palette.INK_500)
+            save.isEnabled = false
+            save.alpha = 0.55f
+            Thread {
+                val result = app.api.health(cleaned)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    save.isEnabled = true
+                    save.alpha = 1f
+                    if (result.ok) {
+                        setSheetStatus(
+                            status,
+                            "Desktop answered (v${result.json?.optString("version", "?")}).",
+                            Palette.EMERALD_DEEP,
+                        )
+                        app.sync.syncAsync(forced = true)
+                        refresh()
+                    } else {
+                        setSheetStatus(
+                            status,
+                            result.error.ifBlank { "Desktop not reachable right now. It will retry when the desktop app is open." },
+                            Palette.AMBER_DARK,
+                        )
+                    }
                 }
-                text = prefix
-                textSize = 12.5f
-                setTypeface(typeface, Typeface.BOLD)
-                setTextColor(if (item.optBoolean("caught_up", false)) color(R.color.emerald) else color(R.color.violet))
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            }
-            val status = item.optString("status", "")
-            val statusLine = TextView(context).apply {
-                val extra = if (item.optBoolean("user_completed", false)) "Completed" else status.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
-                text = if (extra.isNotBlank()) extra else " "
-                textSize = 11.5f
-                setTextColor(color(R.color.ink_muted))
-                setPadding(0, dp(2), 0, 0)
-            }
-            details.addView(title)
-            details.addView(meta)
-            details.addView(next)
-            details.addView(statusLine)
-
-            val action = Button(context).apply {
-                isAllCaps = false
-                textSize = 12.5f
-                setTypeface(typeface, Typeface.BOLD)
-                minHeight = 0
-                minimumHeight = 0
-                setPadding(dp(11), dp(9), dp(11), dp(9))
-                setTextColor(Color.WHITE)
-                background = rounded(color(R.color.ink), dp(12).toFloat(), 0, 0)
-                stateListAnimator = null
-                text = actionLabel(item)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginStart = dp(8) }
-                setOnClickListener { openEntry(item) }
-            }
-            row.addView(cover)
-            row.addView(details)
-            row.addView(action)
-            return row
+            }.start()
         }
 
-        private fun actionLabel(item: JSONObject): String {
-            val label = item.optString("next_label", "")
-            val short = label.replace("Episode ", "EP ").replace("Chapter ", "Ch ")
-            return when {
-                !item.optBoolean("linked", false) -> "Find"
-                item.optBoolean("caught_up", false) -> "Browse"
-                item.optString("media_type") == "ANIME" -> "Watch\n$short"
-                else -> "Read\n$short"
+        val test = ui.button("Test connection", Ui.ButtonKind.GHOST, R.drawable.ic_link, heightDp = 40, textSize = 12.5f) {}
+        test.setOnClickListener {
+            val cleaned = Prefs.cleanServerUrl(urlInput.text.toString())
+            if (cleaned.isBlank() || cleaned == "http:") {
+                setSheetStatus(status, "Enter a valid server URL first.", Palette.AMBER_DARK)
+                return@setOnClickListener
             }
+            app.prefs.serverUrl = cleaned
+            setSheetStatus(status, "Testing...", Palette.INK_500)
+            Thread {
+                val health = app.api.health(cleaned)
+                var authOk = false
+                var detail = health.error
+                if (health.ok && app.prefs.isPaired) {
+                    val statusRes = app.api.status(cleaned, app.prefs.token)
+                    authOk = statusRes.ok
+                    if (!statusRes.ok) detail = statusRes.error
+                }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    when {
+                        !health.ok -> setSheetStatus(
+                            status,
+                            detail.ifBlank { "Could not reach the desktop app." },
+                            Palette.AMBER_DARK,
+                        )
+                        app.prefs.isPaired && !authOk -> setSheetStatus(
+                            status,
+                            detail.ifBlank { "Desktop reachable, but the pairing was revoked. Pair a new code." },
+                            Palette.AMBER_DARK,
+                        )
+                        else -> setSheetStatus(
+                            status,
+                            "Connected to desktop app v${health.json?.optString("version", "?")}.",
+                            Palette.EMERALD_DEEP,
+                        )
+                    }
+                }
+            }.start()
         }
+
+        val pair = ui.button("Pair new code", Ui.ButtonKind.SOFT, R.drawable.ic_link, heightDp = 40, textSize = 12.5f) {
+            val current = Prefs.cleanServerUrl(urlInput.text.toString())
+            if (current.isNotBlank()) app.prefs.serverUrl = current
+            sheet.dismiss()
+            showPairDialog(current)
+        }
+
+        val unpair = ui.button("Unpair this device", Ui.ButtonKind.GHOST_DANGER, R.drawable.ic_close, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+            showUnpairConfirm()
+        }
+
+        stackSheetButton(sheet, save, 14)
+        stackSheetButton(sheet, test, 8)
+        stackSheetButton(sheet, pair, 8)
+        stackSheetButton(sheet, unpair, 8)
+        val close = ui.button("Close", Ui.ButtonKind.GHOST, heightDp = 38, textSize = 12f) {
+            sheet.dismiss()
+        }
+        sheet.addActionRow(close)
+        sheet.show()
+    }
+
+    private fun showUnpairConfirm() {
+        val sheet = SheetDialog(
+            this,
+            ui,
+            "DANGER ZONE",
+            "Unpair this device?",
+            "Queued page activity on this phone will be removed and this phone will stop syncing with the desktop app.",
+        )
+        val cancel = ui.button("Cancel", Ui.ButtonKind.GHOST, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+        }
+        val unpair = ui.button("Unpair", Ui.ButtonKind.DANGER, R.drawable.ic_close, heightDp = 40, textSize = 12.5f) {
+            sheet.dismiss()
+            app.prefs.clearPairing(keepServer = true)
+            app.sync.clearLocalState()
+            refresh()
+        }
+        sheet.addActionRow(cancel, unpair)
+        sheet.show()
     }
 }
